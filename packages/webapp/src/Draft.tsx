@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Button, Dialog, DialogTitle, DialogActions } from "@mui/material";
+import { useBlocker, useNavigate } from "react-router";
+import type { Command } from "@open-accounting/ontology";
+import type { Workspace } from "@open-accounting/cloud";
+import { actions, api, useAppDispatch, type Scope } from "./state.js";
+import { errorText } from "./messages.js";
+import { toUpload } from "./DocumentFiles.js";
+
+export function useDraft(
+  scope: Scope,
+  read: (form: FormData) => Command,
+  destination: (workspace: Workspace, command: Command) => string,
+  file?: File,
+) {
+  const [send] = api.useCommandMutation({ selectFromResult: () => ({}) });
+  const [busy, work] = useState(false);
+  const [error, report] = useState("");
+  const dispatch = useAppDispatch();
+  const navigate = useNavigate();
+  const [dirty, setDirty] = useState(false);
+  const completed = useRef(false);
+  const blocker = useBlocker(() => !completed.current && dirty);
+  const form = useRef<HTMLFormElement>(null);
+  const retry = useRef<{ key: string; file?: File; id: string }>(undefined);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!completed.current) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  const edit = () => {
+    setDirty(true);
+    report("");
+  };
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busy || completed.current) return;
+    work(true);
+    report("");
+    try {
+      const command = read(new FormData(e.currentTarget));
+      const key = JSON.stringify(command);
+      if (retry.current?.key !== key || retry.current.file !== file)
+        retry.current = { key, file, id: crypto.randomUUID() };
+      const ws = await send({
+        scope,
+        data: { command, requestId: retry.current.id, pdf: file ? await toUpload(file) : undefined },
+      }).unwrap();
+      const target = destination(ws, command);
+      completed.current = true;
+      dispatch(api.util.upsertQueryEntries([{ endpointName: "workspace", arg: scope, value: ws }]));
+      void navigate(target, { replace: true });
+      dispatch(actions.notify(command.type === "settle" ? "Úhrada byla uložena." : "Doklad byl uložen."));
+    } catch (e) {
+      if (e && typeof e === "object" && "status" in e && (e.status === 401 || e.status === 403))
+        dispatch(api.util.invalidateTags(["Session", "Workspace"]));
+      report(errorText(e));
+    } finally {
+      work(false);
+    }
+  };
+  const resume = () => blocker.reset?.();
+  const prompt = (
+    <Dialog open={blocker.state === "blocked"} onClose={resume}>
+      <DialogTitle>Uložit změny?</DialogTitle>
+      <DialogActions>
+        <Button data-action="continue" onClick={resume}>
+          Pokračovat
+        </Button>
+        <Button data-action="discard" color="error" disabled={busy} onClick={() => blocker.proceed?.()}>
+          Zahodit
+        </Button>
+        <Button
+          data-action="save-draft"
+          variant="contained"
+          disabled={busy}
+          onClick={() => {
+            resume();
+            form.current?.requestSubmit();
+          }}
+        >
+          Uložit
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+  return { busy, error, form, submit, prompt, edit };
+}

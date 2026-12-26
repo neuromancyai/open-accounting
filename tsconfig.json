@@ -1,0 +1,14 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/ontology"
+    },
+    {
+      "path": "packages/cloud"
+    },
+    {
+      "path": "packages/webapp"
+    }
+  ]
+}

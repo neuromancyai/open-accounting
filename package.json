@@ -1,0 +1,23 @@
+{
+  "name": "open-accounting",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*"],
+  "engines": { "node": ">=22.20.0" },
+  "scripts": {
+    "catalog": "tsc -b packages/ontology && node packages/ontology/dist/test/catalog.js",
+    "build": "tsc -b && npm run bundle -w @open-accounting/webapp",
+    "db:init": "tsc -b packages/cloud && node --env-file-if-exists=.env packages/cloud/dist/src/admin.js init",
+    "db:init-test": "tsc -b packages/cloud && node --env-file-if-exists=.env packages/cloud/dist/src/admin.js init-test",
+    "db:upgrade": "tsc -b packages/cloud && node --env-file-if-exists=.env packages/cloud/dist/src/admin.js upgrade",
+    "db:upgrade-test": "tsc -b packages/cloud && node --env-file-if-exists=.env packages/cloud/dist/src/admin.js upgrade-test",
+    "recovery": "node --env-file-if-exists=.env packages/cloud/dist/src/admin.js",
+    "db:local": "node --env-file-if-exists=.env packages/cloud/dist/src/local-db.js",
+    "test": "npm run build && npm run db:local && node --env-file-if-exists=.env --test \"packages/*/dist/test/*.test.js\"",
+    "start": "npm run build && npm run db:local && node --env-file-if-exists=.env packages/cloud/dist/src/main.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3"
+  }
+}

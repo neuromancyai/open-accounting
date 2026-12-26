@@ -1,0 +1,32 @@
+{
+  "name": "@open-accounting/webapp",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "bundle": "vite build --outDir dist/site"
+  },
+  "dependencies": {
+    "@emotion/cache": "11.14.0",
+    "@emotion/react": "11.14.0",
+    "@emotion/styled": "11.14.1",
+    "@hookform/resolvers": "7.0.29",
+    "@mui/icons-material": "7.3.9",
+    "@mui/material": "7.3.9",
+    "@open-accounting/cloud": "0.2.0",
+    "@open-accounting/ontology": "0.2.0",
+    "@reduxjs/toolkit": "2.11.2",
+    "@simplewebauthn/browser": "14.2.0",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "react-hook-form": "7.94.0",
+    "react-redux": "9.2.0",
+    "react-router": "7.18.8",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "vite": "8.3.4"
+  }
+}

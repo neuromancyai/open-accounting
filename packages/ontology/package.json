@@ -1,0 +1,10 @@
+{
+  "name": "@open-accounting/ontology",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "exports": "./dist/src/index.js",
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}
