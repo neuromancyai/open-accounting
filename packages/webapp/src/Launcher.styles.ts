@@ -1,6 +1,41 @@
 import { styled } from "@mui/material/styles";
 import { theme, border } from "./theme.js";
 
+export const Landing = styled("main")({
+  background: "#fbfcff",
+  color: "#192237",
+  "& > section": { minHeight: "100dvh", scrollSnapAlign: "start", scrollSnapStop: "always", outline: "none" },
+  "& > section.compact": { minHeight: "auto", scrollSnapAlign: "end" },
+  "& .cover": { paddingBottom: "clamp(36px, 8vh, 80px)" },
+  "@media (min-width: 761px) and (max-height: 810px)": {
+    "& .cover": { paddingBottom: "4vh" },
+  },
+  "@media (min-width: 761px) and (max-height: 720px)": {
+    "& .cover .brand": { paddingBlock: 10 },
+    "& .welcome": { paddingBlock: 0 },
+    "& .live-stats": { paddingBlock: 26 },
+  },
+  "& .quick-links": { display: "flex", alignItems: "center", gap: 18 },
+  '& .quick-links [data-action="sign-in"]': {
+    borderRadius: 9,
+    padding: "8px 17px",
+    background: "white",
+    borderColor: "#d0d5ed",
+  },
+  '& .quick-links [data-action="sign-in"]:hover': { borderColor: theme.palette.primary.main, background: "#f7f6ff" },
+  "@media(max-width: 760px)": {
+    "& .quick-links": { gap: 6 },
+    '& .quick-links [data-action="sign-in"]': { padding: "7px 12px" },
+  },
+  "@media(max-width: 510px)": {
+    '& .quick-links [data-action="laws"]': { fontSize: 0, minWidth: 38, height: 38, padding: 0 },
+    '& .quick-links [data-action="laws"] .MuiButton-startIcon': { margin: 0 },
+    '& .quick-links [data-action="laws"] svg': { fontSize: 20 },
+    "& .quick-links": { gap: 3 },
+    '& .quick-links [data-action="sign-in"]': { padding: "7px 9px" },
+  },
+});
+
 export const Launch = styled("section")({
   background: "#fbfcff",
   minHeight: "100dvh",

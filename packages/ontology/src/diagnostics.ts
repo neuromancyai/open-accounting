@@ -20,6 +20,7 @@ export const diagnosticCodes = [
   "invalid-contact-email",
   "duplicate-contact",
   "document-link",
+  "recognition-pending",
   "document-dates",
   "document-inconsistent",
   "document-over-limit",
@@ -80,6 +81,7 @@ export const diagnosticCodes = [
   "unsupported-subject",
   "inactive-subject",
   "invalid-request",
+  "invalid-dependency",
 ] as const;
 export type DiagnosticCode = (typeof diagnosticCodes)[number];
 export type Diagnostic = {

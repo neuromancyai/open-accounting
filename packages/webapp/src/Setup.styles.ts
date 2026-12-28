@@ -12,7 +12,7 @@ export const WizardMain = styled(PageMain)({
 
 export const Wizard = styled("div")({
   width: "min(540px, 100%)",
-  '&[data-step="plan"]': { width: "min(712px, 100%)" },
+  '&[data-step="plan"]': { width: "min(1140px, 100%)" },
   "& .MuiStepper-root": { maxWidth: 540, margin: "0 auto 30px" },
   "& .MuiStep-root": { paddingInline: 2 },
   "& .MuiStepLabel-label.MuiStepLabel-alternativeLabel": { marginTop: 9, fontWeight: 550, textWrap: "balance" },

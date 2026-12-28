@@ -26,7 +26,7 @@ export const InitialSubject = openBusiness.schema.refine((c) => c.periods.length
   path: ["periods"],
   error: "single-vat-status",
 });
-// All accounts use Free while Premium is preview-only. Older clients omit the plan.
+// All accounts use Free while Personal and Enterprise are previews. Older clients omit the plan.
 export const SignUpPlan = z.literal("free", { error: "invalid-request" });
 export const Onboarding = z.object({
   profile: UserProfile,

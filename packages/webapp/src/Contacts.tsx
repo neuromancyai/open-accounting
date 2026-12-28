@@ -1,3 +1,4 @@
+import { useWork } from "./WorkSession.js";
 import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
@@ -125,6 +126,9 @@ function ContactDialog({
   saved: (contact: Contact) => void;
 }) {
   const { scope } = useOutletContext<Context>();
+  const session = useWork();
+  const [stageError, report] = useState("");
+  const [saving, setSaving] = useState(false);
   const [put, { isLoading, error }] = api.usePutContactMutation();
   const dispatch = useAppDispatch();
   const {
@@ -134,6 +138,18 @@ function ContactDialog({
     formState: { errors },
   } = useForm<ContactInput>({ defaultValues: entry, mode: "onTouched", resolver: zodResolver(ContactInput) });
   const save = handleSubmit(async (contact) => {
+    if (session.id) {
+      setSaving(true);
+      try {
+        const projection = await session.stage({ type: "contact", id: entry.id, data: contact });
+        saved(projection.workspace.contacts.at(-1)!);
+      } catch (e) {
+        report(errorText(e));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     const { data } = await put({ scope, data: { contact, id: entry.id } });
     if (!data) return;
     dispatch(api.util.upsertQueryEntries([{ endpointName: "workspace", arg: scope, value: data }]));
@@ -194,13 +210,14 @@ function ContactDialog({
               );
             })}
           </Grid>
+          {stageError && <Alert severity="error">{stageError}</Alert>}
           {error && <Alert severity="error">{errorText(error)}</Alert>}
         </form>
       </DialogContent>
       <DialogActions>
         <Button onClick={close}>Zrušit</Button>
-        <LoaderButton form="contact-editor" loading={isLoading}>
-          {entry.id ? "Uložit kontakt" : "Vytvořit kontakt"}
+        <LoaderButton form="contact-editor" loading={isLoading || saving}>
+          {session.id ? "Uložit do návrhu" : entry.id ? "Uložit kontakt" : "Vytvořit kontakt"}
         </LoaderButton>
       </DialogActions>
     </Dialog>

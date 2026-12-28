@@ -19,6 +19,7 @@
     "nodemailer": "11.4.0",
     "postcss": "8.5.35",
     "sanitize-html": "2.19.0",
+    "saxes": "6.0.0",
     "yauzl": "3.4.0",
     "zod": "4.6.7"
   },

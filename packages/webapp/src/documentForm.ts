@@ -4,9 +4,20 @@ import {
   type Direction,
   type DocumentKind,
   type DocumentRow,
+  type Observation,
   type Register,
-  type Rate,
   type Sale,
+  Amount,
+  DateOnly,
+  Dic,
+  DocumentBankAccount,
+  DocumentReference,
+  Ico,
+  ProfileDay,
+  Rate,
+  SaleItem,
+  czk,
+  minor,
   purchaseNet,
   issue,
   receive,
@@ -23,7 +34,7 @@ export const kinds: Record<DocumentKind, string> = {
   final: "Vyúčtovací faktura",
   correction: "Opravný daňový doklad",
   receipt: "Účtenka",
-  other: "Jiný doklad",
+  other: "Jiný přijatý doklad",
 };
 export function registerFor(direction: Direction, kind: DocumentKind): Register {
   if (kind === "advance") return direction === "issued" ? "issuedAdvance" : "receivedAdvance";
@@ -36,6 +47,43 @@ export function rowLink(root: string, row: Pick<DocumentRow, "direction" | "kind
     : agendaPath(root, page) + "?record=" + encodeURIComponent(row.id);
 }
 export type DocumentCommand = Exclude<Command, { type: "settle" }>;
+
+// Only copy compatible source fields. A total is neither a net unit price nor a tax base.
+export function documentDefaults(data: Observation, direction: Direction) {
+  const received = direction === "received";
+  const inCzk = /^(CZK|Kč)$/i.test(data.currency?.trim() ?? "");
+  const price = (text?: string) => {
+    const amount = inCzk && Amount.safeParse(decimal(text ?? "")).data;
+    return amount ? czk(minor(amount)) : undefined;
+  };
+  const integer = (text?: string) => {
+    const value = decimal(text ?? "");
+    return /^\d+(?:\.0+)?$/.test(value) ? Number(value) : undefined;
+  };
+  const lines = data.lines?.map((row) => ({
+    description: row.description,
+    quantity: SaleItem.shape.quantity.safeParse(integer(row.quantity)).data,
+    unitNet: price(row.unitNet),
+  }));
+  const rates = new Set(data.lines?.map((row) => integer(row.rate?.trim().replace(/%$/, ""))));
+  return {
+    name: received ? data.sellerName : data.buyerName,
+    ico: Ico.safeParse(received ? data.seller || data.issuer : data.buyer || data.recipient).data,
+    dic: Dic.safeParse(received ? data.sellerVatId || data.issuerVatId : data.buyerVatId || data.recipientVatId).data,
+    number: data.number ?? "",
+    variableSymbol: DocumentReference.safeParse(data.variableSymbol).data ?? "",
+    // An uploaded payment instruction must never set our own collection account.
+    bankAccount: received ? DocumentBankAccount.safeParse(data.bankAccount).data : undefined,
+    issuedOn: ProfileDay.safeParse(data.date).data ?? "",
+    dueOn: DateOnly.safeParse(data.dueOn).data ?? "",
+    taxableOn: ProfileDay.safeParse(data.taxableOn).data ?? "",
+    amount: price(data.amount),
+    description: lines?.length === 1 ? lines[0].description : undefined,
+    lines,
+    rate: rates.size === 1 ? Rate.safeParse([...rates][0]).data : undefined,
+  };
+}
+
 export function readDocument(f: FormData, kind: DocumentKind, direction: Direction): DocumentCommand {
   const get = (key: string) => value(f, key);
   const common = {

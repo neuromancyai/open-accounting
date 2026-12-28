@@ -1,18 +1,46 @@
-import type { RouteObject } from "react-router";
+import { Navigate, useLocation, useParams, type RouteObject } from "react-router";
 import { Account, App, Ready, Home, Missing, Protected, SetupPage } from "./App.js";
 import { AgendaRoute, DeclarationRoute, SettingsLayout, Subject, Overview } from "./Workspace.js";
 import { VatRoute } from "./VatRoute.js";
 import { RegistrationRoute } from "./RegistrationRoute.js";
 import { invoiceTabs, segments, type Page } from "./paths.js";
 
+// The former combined list also accepted links filtered to received-only document types.
+function DocumentsRedirect() {
+  const { search, hash } = useLocation();
+  const type = new URLSearchParams(search).get("type");
+  const path = type === "receipt" || type === "other" ? segments.purchase : segments.invoice;
+  return <Navigate replace to={{ pathname: "../" + path, search, hash }} />;
+}
+
+const taskPage = async () => ({ Component: (await import("./TaskPage.js")).TaskPage });
+
+function LegacyTaskRedirect() {
+  const { taskId, changeId } = useParams();
+  const { search, hash } = useLocation();
+  const suffix = taskId
+    ? "/" + encodeURIComponent(taskId)
+    : changeId === "imports"
+      ? "/imports"
+      : changeId
+        ? "/changes/" + encodeURIComponent(changeId)
+        : "";
+  return <Navigate replace to={{ pathname: "../task" + suffix, search, hash }} />;
+}
+
 function agendas(): RouteObject[] {
   return [
     { index: true, Component: Overview },
+    { path: "task/:taskId?", lazy: taskPage },
+    { path: "task/changes/:changeId", lazy: taskPage },
+    { path: "work/tasks/:taskId", Component: LegacyTaskRedirect },
+    { path: "work/:changeId?", Component: LegacyTaskRedirect },
     {
       path: "settings",
       Component: SettingsLayout,
       children: [
         { index: true, Component: DeclarationRoute },
+        { path: "agents", lazy: async () => ({ Component: (await import("./Agents.js")).Agents }) },
         {
           path: "documents",
           lazy: async () => ({ Component: (await import("./DocumentSettings.js")).DocumentSettings }),
@@ -25,6 +53,9 @@ function agendas(): RouteObject[] {
         { path: "registration", Component: RegistrationRoute },
       ],
     },
+    { path: "inbox/:item?", lazy: async () => ({ Component: (await import("./Inbox.js")).Inbox }) },
+    { path: "orders/:item?", lazy: async () => ({ Component: (await import("./Orders.js")).Orders }) },
+    { path: "documents", Component: DocumentsRedirect },
     ...Object.entries(segments).map(([page, path]) => ({
       path,
       element: <AgendaRoute key={page} page={page as Page} />,

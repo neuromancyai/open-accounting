@@ -18,6 +18,7 @@ export const cs = {
   "invalid-contact-email": "Zadejte platnou e-mailovou adresu",
   "duplicate-contact": "Kontakt s tímto IČO již existuje",
   "document-link": "Zvolte odpovídající doklad stejného partnera se stejnou sazbou DPH",
+  "recognition-pending": "Počkejte na dokončení rozpoznávání podkladu",
   "document-dates": "Zkontrolujte pořadí dat na dokladu",
   "document-inconsistent": "Související doklad neodpovídá původním údajům",
   "document-over-limit": "Částka překračuje dostupný základ daně",
@@ -77,5 +78,6 @@ export const cs = {
   "registry-kind": "Zvolte správný typ subjektu",
   "unsupported-subject": "Nepodporovaný typ subjektu",
   "inactive-subject": "Subjekt zanikl",
+  "invalid-dependency": "Zkontrolujte pořadí a jedinečné identifikátory kroků",
   "invalid-request": "Zkontrolujte formát zadaných údajů",
 } satisfies Record<DiagnosticCode, string>;

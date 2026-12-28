@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Amount, DateOnly, ProfileDay, requiredText } from "./primitive.js";
 import { Company } from "./subject.js";
 import { Party } from "./party.js";
-import { DocumentReference, Rate } from "./invoice.js";
+import { DocumentBankAccount, DocumentReference, Rate } from "./invoice.js";
 
 export const Direction = z.enum(["issued", "received"]);
 export type Direction = z.infer<typeof Direction>;
@@ -18,7 +18,7 @@ const Common = z.object({
   dueOn: DateOnly.optional(),
   description: requiredText(300),
   variableSymbol: DocumentReference.optional(),
-  bankAccount: requiredText(64).optional(),
+  bankAccount: DocumentBankAccount.optional(),
 });
 const TaxDocument = Common.extend({ taxableOn: ProfileDay, rate: Rate, net: Amount });
 export const SupportingInput = z.discriminatedUnion("kind", [

@@ -1,3 +1,8 @@
+import { simulate } from "./operation/work.js";
+import type { ChangeSet, WorkOperation } from "./entity/work.js";
+import { processEvidence, registerEvent } from "./operation/evidence.js";
+import type { Artifact, EvidenceDocument, Activity, BusinessLine } from "./entity/evidence.js";
+import type { RecognitionClassification, RecognitionData } from "./entity/recognition.js";
 import type { Contact } from "./entity/party.js";
 import type { PurchaseLine } from "./entity/invoice.js";
 import { recordDocument, saveContact } from "./operation/document.js";
@@ -32,6 +37,9 @@ import { inventory, standards } from "./statutes/inventory.js";
 import { postingPairs, receivables, totals, verifyBook } from "./operation/book.js";
 
 export const contracts = {
+  simulate,
+  processEvidence,
+  registerEvent,
   recordDocument,
   saveContact,
   advanceTaxPoint,
@@ -70,6 +78,9 @@ export const contracts = {
 };
 
 const modules = {
+  simulate: "operation/work.ts",
+  processEvidence: "operation/evidence.ts",
+  registerEvent: "operation/evidence.ts",
   recordDocument: "operation/document.ts",
   saveContact: "operation/document.ts",
   advanceTaxPoint: "statutes/2004-235.ts",
@@ -109,6 +120,9 @@ const modules = {
 
 type WithSchema = Extract<(typeof contracts)[keyof typeof contracts], { schema: z.ZodType }>;
 const definitions = {
+  [simulate.id]: "Náhled souvisejících změn a jejich dopadů před potvrzením",
+  [processEvidence.id]: "Třídění a doložení podkladů bez účetního zápisu",
+  [registerEvent.id]: "Objednávka, dodání a plnění po položkách",
   [recordDocument.id]: "Evidence dalších přijatých a navazujících daňových dokladů",
   [saveContact.id]: "Kontaktní údaje obchodního partnera",
   [advanceTaxPoint.id]: "Vznik povinnosti přiznat daň z přijaté úplaty",
@@ -176,6 +190,15 @@ export const catalog = {
 };
 
 type Entities = {
+  changeSet: ChangeSet;
+  operation: WorkOperation;
+  artifact: Artifact;
+  recognition: { file: string; classification?: RecognitionClassification; data?: RecognitionData };
+  classification: RecognitionClassification;
+  transcription: RecognitionData;
+  evidence: EvidenceDocument;
+  activity: Activity;
+  businessLine: BusinessLine;
   contact: Contact;
   purchaseLine: PurchaseLine;
   supporting: NonNullable<Book["supporting"]>[number];
@@ -207,6 +230,24 @@ export const ontology = {
   profile,
   businessRegimes,
   relations: [
+    ["changeSet", "sources", "0..*", "evidence"],
+    ["changeSet", "operations", "0..*", "operation"],
+    ["operation", "dependsOn", "0..*", "operation"],
+    ["evidence", "links", "0..*", "activity"],
+    ["evidence", "links", "0..1", "invoice"],
+    ["evidence", "links", "0..1", "purchase"],
+    ["evidence", "links", "0..1", "advance"],
+    ["evidence", "links", "0..1", "supporting"],
+    ["evidence", "files", "0..*", "artifact"],
+    ["evidence", "attachedTo", "0..1", "purchase"],
+    ["evidence", "attachedTo", "0..1", "advance"],
+    ["evidence", "attachedTo", "0..1", "supporting"],
+    ["recognition", "file", "1", "artifact"],
+    ["recognition", "classification", "0..1", "classification"],
+    ["recognition", "data", "0..1", "transcription"],
+    ["evidence", "generatedFrom", "0..1", "activity"],
+    ["activity", "lines", "1..*", "businessLine"],
+    ["businessLine", "from", "0..1", "businessLine"],
     ["party", "contactId", "0..1", "contact"],
     ["purchase", "lines", "0..*", "purchaseLine"],
     ["advanceTax", "originalId", "1", "advance"],
@@ -240,6 +281,16 @@ export const ontology = {
   ] satisfies Relation[],
   rules: implementations.map(({ id, sources, symbol, module }) => ({ id, sources, symbol, module })),
   dependencies: {
+    [simulate.id]: [
+      processEvidence.id,
+      saveContact.id,
+      issue.id,
+      receive.id,
+      recordAdvance.id,
+      recordDocument.id,
+      settle.id,
+    ],
+    [processEvidence.id]: [registerEvent.id],
     [openBusiness.id]: [identifySubject.id, businessPeriods.id, declarationRequirements.id],
     [identifySubject.id]: [taxIdentification.id],
     [registerCompany.id]: [identifySubject.id, businessPeriods.id, declarationRequirements.id],

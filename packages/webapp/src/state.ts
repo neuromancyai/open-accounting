@@ -1,3 +1,5 @@
+import type { TaskBucket, TaskDetail, TaskInput, TaskList } from "@open-accounting/cloud";
+import type { AgentView, WorkAction, WorkDetail, WorkHeader, ImportView } from "@open-accounting/cloud";
 import { configureStore, createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { createApi, fetchBaseQuery } from "@reduxjs/toolkit/query/react";
 import { useDispatch, useSelector } from "react-redux";
@@ -5,6 +7,7 @@ import type {
   Context,
   Api,
   InvoiceExample,
+  Library,
   Mutation,
   RegistrySuggestion,
   RegistryResults,
@@ -35,7 +38,7 @@ export const api = createApi({
     },
   }),
   keepUnusedDataFor: 0,
-  tagTypes: ["Session", "Workspace"],
+  tagTypes: ["Session", "Workspace", "Work", "Evidence", "Library", "Agents", "Imports", "Tasks"],
   endpoints: (build) => ({
     stats: build.query<PublicStats, void>({ query: () => "stats" }),
     session: build.query<Session | null, void>({
@@ -51,6 +54,112 @@ export const api = createApi({
       query: (scope) => ({ url: `companies/${scope.company}/book`, headers: identity(scope.username) }),
       providesTags: ["Workspace"],
     }),
+    tasks: build.query<
+      TaskList,
+      { scope: Scope; status: TaskBucket; page: number; author?: string; assignee?: string }
+    >({
+      query: ({ scope, ...params }) => ({
+        url: "companies/" + scope.company + "/tasks",
+        headers: identity(scope.username),
+        params,
+      }),
+      providesTags: [{ type: "Tasks", id: "list" }],
+    }),
+    taskMembers: build.query<{ id: string; name: string }[], Scope>({
+      query: (scope) => ({ url: "companies/" + scope.company + "/task-members", headers: identity(scope.username) }),
+    }),
+    task: build.query<TaskDetail, { scope: Scope; id: string }>({
+      query: ({ scope, id }) => ({
+        url: "companies/" + scope.company + "/tasks/" + id,
+        headers: identity(scope.username),
+      }),
+      providesTags: ["Tasks"],
+    }),
+    editTask: build.mutation<TaskDetail, { scope: Scope; data: TaskInput }>({
+      query: ({ scope, data }) => post("companies/" + scope.company + "/tasks", data, scope.username),
+      invalidatesTags: (result, _error, { data }) => {
+        if (!result) return data.type === "open" ? [] : ["Tasks"];
+        const list = { type: "Tasks", id: "list" } as const;
+        if (data.type !== "close" || !data.decisions?.length)
+          return "sources" in data || ["close", "delete", "reopen"].includes(data.type) ? [list, "Library"] : [list];
+        return data.decisions.some((d) => d.accept)
+          ? [list, "Work", "Workspace", "Evidence", "Library"]
+          : [list, "Work", "Library"];
+      },
+    }),
+    workList: build.query<
+      { rows: WorkHeader[]; count: number },
+      { scope: Scope; phase: string; page: number; job?: string }
+    >({
+      query: ({ scope, ...params }) => ({
+        url: "companies/" + scope.company + "/work",
+        headers: identity(scope.username),
+        params,
+      }),
+      providesTags: ["Work"],
+    }),
+    workDetail: build.query<WorkDetail, { scope: Scope; id: string; revision?: number }>({
+      query: ({ scope, id, revision }) => ({
+        url: "companies/" + scope.company + "/work/" + id,
+        headers: identity(scope.username),
+        params: { revision },
+      }),
+    }),
+    updateWork: build.mutation<WorkDetail, { scope: Scope; data: WorkAction }>({
+      query: ({ scope, data }) => post("companies/" + scope.company + "/work", data, scope.username),
+      invalidatesTags: (result, _error, { data }) =>
+        result
+          ? data.type === "commit"
+            ? ["Workspace", "Evidence", "Library", "Work", "Tasks"]
+            : ["Work", "Tasks"]
+          : [],
+    }),
+    agents: build.query<AgentView[], Scope>({
+      query: (scope) => ({ url: "companies/" + scope.company + "/agents", headers: identity(scope.username) }),
+      providesTags: ["Agents"],
+    }),
+    agentPolicy: build.mutation<
+      { agent: AgentView; token?: string },
+      {
+        scope: Scope;
+        data: { type: "create"; name: string } | { type: "revoke"; id: string };
+      }
+    >({
+      query: ({ scope, data }) => post("companies/" + scope.company + "/agents", data, scope.username),
+      invalidatesTags: ["Agents", "Work"],
+    }),
+    imports: build.query<ImportView[], Scope>({
+      query: (scope) => ({ url: "companies/" + scope.company + "/imports", headers: identity(scope.username) }),
+      providesTags: ["Imports"],
+    }),
+    queue: build.mutation<
+      ImportView,
+      {
+        scope: Scope;
+        data:
+          | { type: "start"; id: string; name: string; size: number }
+          | { type: "chunk"; id: string; offset: number; base64: string }
+          | { type: "source"; id: string; document: string }
+          | { type: "cancel"; id: string };
+      }
+    >({
+      query: ({ scope, data }) => post("companies/" + scope.company + "/imports", data, scope.username),
+      invalidatesTags: (r, _err, { data }) =>
+        data.type === "chunk" && r?.phase === "uploading" ? [] : ["Imports", "Work", "Library"],
+    }),
+    library: build.query<Library, Scope>({
+      providesTags: ["Library"],
+      query: (scope) => ({ url: `companies/${scope.company}/library`, headers: identity(scope.username) }),
+    }),
+    evidence: build.query<Api["evidence"][1], Scope>({
+      providesTags: ["Evidence"],
+      query: (scope) => ({ url: "companies/" + scope.company + "/evidence", headers: identity(scope.username) }),
+    }),
+    processEvidence: build.mutation<Api["evidence"][1], { scope: Scope; data: Api["evidence"][0] | Api["intake"][0] }>({
+      query: ({ scope, data }) =>
+        post("companies/" + scope.company + ("upload" in data ? "/intake" : "/evidence"), data, scope.username),
+      invalidatesTags: (result, _error, { data }) => (result && "upload" in data ? ["Library"] : []),
+    }),
     onboard: build.mutation<Session, { username: string; data: Onboarding }>({
       query: ({ username, data }) => post("onboarding", data, username),
     }),
@@ -65,6 +174,7 @@ export const api = createApi({
     }),
     upload: build.mutation<Workspace, { scope: Scope; data: Api["files"][0] }>({
       query: ({ scope, data }) => post(`companies/${scope.company}/files`, data, scope.username),
+      invalidatesTags: (result, _error, { data }) => (result && data.source ? ["Library", "Evidence"] : []),
     }),
     renderTemplate: build.query<
       { body: string; css: string },
@@ -97,6 +207,8 @@ export const api = createApi({
     command: build.mutation<Workspace, { scope: Scope; data: Mutation }>({
       query: ({ scope, data }) =>
         post(`companies/${scope.company}/${data.pdf ? "commands-with-pdf" : "commands"}`, data, scope.username),
+      invalidatesTags: (result, _error, { data }) =>
+        result && (data.pdf || data.evidenceId) ? ["Library", "Evidence"] : [],
     }),
     logout: build.mutation<{ ok: true }, void>({ query: () => post("logout", {}) }),
   }),

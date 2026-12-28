@@ -106,6 +106,9 @@ export const Detail = memo(function Detail({
           {i.number}
           <Badge status={status} />
           <InvoicePreview invoice={i} layout={layout} />
+          <Button size="small" component={RouterLink} to={root + "/inbox?record=" + encodeURIComponent(i.id)}>
+            Podklady
+          </Button>
           {write && i.rate !== null && (
             <Button
               size="small"

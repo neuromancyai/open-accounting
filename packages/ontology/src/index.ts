@@ -30,3 +30,11 @@ export * from "./operation/numbering.js";
 
 export * from "./entity/document.js";
 export * from "./operation/document.js";
+
+export * from "./entity/evidence.js";
+export * from "./entity/recognition.js";
+export * from "./operation/evidence.js";
+export * from "./operation/evidenceUsage.js";
+
+export * from "./entity/work.js";
+export * from "./operation/work.js";

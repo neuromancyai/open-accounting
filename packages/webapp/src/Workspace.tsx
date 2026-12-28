@@ -1,4 +1,9 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { WorkSession, WorkBanner, useWork } from "./WorkSession.js";
+import TaskIcon from "@mui/icons-material/FactCheckOutlined";
+import BotIcon from "@mui/icons-material/SmartToyOutlined";
+import InboxIcon from "@mui/icons-material/MoveToInboxOutlined";
+import OrdersIcon from "@mui/icons-material/AssignmentOutlined";
+import { memo, useEffect, useMemo, useState, type ReactElement } from "react";
 import {
   Alert,
   Avatar,
@@ -7,12 +12,14 @@ import {
   Drawer,
   IconButton,
   LinearProgress,
-  Typography,
+  ListItemIcon,
+  MenuItem,
+  Tooltip,
   useMediaQuery,
 } from "@mui/material";
 import OverviewIcon from "@mui/icons-material/SpaceDashboardOutlined";
+import CollapseIcon from "@mui/icons-material/KeyboardDoubleArrowLeftRounded";
 import { Dashboard } from "./Dashboard.js";
-import Add from "@mui/icons-material/Add";
 import Business from "@mui/icons-material/BusinessOutlined";
 import Switch from "@mui/icons-material/UnfoldMore";
 import Receipt from "@mui/icons-material/DescriptionOutlined";
@@ -36,7 +43,7 @@ import { isAdvance, type AdvancePage } from "./paths.js";
 import Menu from "@mui/icons-material/Menu";
 import Logout from "@mui/icons-material/Logout";
 import Check from "@mui/icons-material/FactCheckOutlined";
-import { Link, NavLink, Navigate, Outlet, useMatch, useOutletContext, useParams } from "react-router";
+import { Link, NavLink, Navigate, Outlet, useLocation, useMatch, useOutletContext, useParams } from "react-router";
 import type { Workspace } from "@open-accounting/cloud";
 import {
   needsDeclaration,
@@ -58,13 +65,14 @@ import {
   WorkspaceLayout,
   SidePanel,
   WorkspaceHeader,
+  UserActions,
   SettingsLinks,
   SettingsBody,
   SettingsPane,
   SettingsBar,
   settingsDrawer,
 } from "./Workspace.styles.js";
-import { PageMain, PageHeading, Content } from "./layout.js";
+import { PageMain, PageHeading, PageTitle, Content } from "./layout.js";
 import { SettingsContent, SetupPanel } from "./Setup.styles.js";
 
 const icons = { bank: Bank, journal: Journal, people: Contacts };
@@ -75,7 +83,6 @@ export type Context = {
   root: string;
   workspace: Workspace;
   today: string;
-  open: (action: "switch" | "calc" | "menu") => void;
 };
 
 export function Subject() {
@@ -110,7 +117,11 @@ const WorkspaceQuery = memo(function WorkspaceQuery({ username, company }: Scope
       </Alert>
     );
   if (!data) return <LinearProgress />;
-  return <BookShell scope={scope} workspace={data} />;
+  return (
+    <WorkSession key={username} scope={scope} workspace={data}>
+      {(ws) => <BookShell scope={scope} workspace={ws} />}
+    </WorkSession>
+  );
 });
 
 function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace }) {
@@ -120,10 +131,10 @@ function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace })
   const root = subjectRoot(scope.company);
   useEffect(() => rememberSubject(scope.company), [scope.company]);
   const today = prague.format(new Date());
-  const context = useMemo(() => ({ scope, root, workspace, today, open }), [scope, root, workspace, today]);
+  const context = useMemo(() => ({ scope, root, workspace, today }), [scope, root, workspace, today]);
   useEffect(() => {
     const key = (ev: KeyboardEvent) => {
-      if (tool || document.querySelector('[role="dialog"]')) return;
+      if (tool || document.querySelector('[role="dialog"], [role="menu"]')) return;
       if ((ev.ctrlKey && ev.key.toLowerCase() === "u") || ev.key === "F11") {
         ev.preventDefault();
         open(ev.key === "F11" ? "calc" : "switch");
@@ -135,8 +146,8 @@ function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace })
   const side = (
     <Sidebar
       root={root}
+      mobile={mobile}
       name={workspace.book.company.name}
-      email={scope.username}
       open={open}
       owner={workspace.role === "owner"}
       internal={periodsOf(workspace.book.company)[0].regime !== "accounting"}
@@ -144,6 +155,17 @@ function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace })
   );
   return (
     <WorkspaceLayout>
+      <WorkspaceHeader>
+        {mobile && (
+          <>
+            <IconButton aria-label="Menu" onClick={() => open("menu")}>
+              <Menu />
+            </IconButton>
+            <WorkspaceBrand root={root} />
+          </>
+        )}
+        <UserMenu />
+      </WorkspaceHeader>
       {mobile ? (
         <Drawer open={tool === "menu"} onClose={() => open(null)}>
           {side}
@@ -152,6 +174,7 @@ function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace })
         side
       )}
       <PageMain>
+        <WorkBanner root={root} />
         <Outlet context={context} />
       </PageMain>
       {(tool === "switch" || tool === "calc") && (
@@ -167,234 +190,286 @@ function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace })
   );
 }
 
-function DocumentsLink({ root, open }: { root: string; open: (action: null) => void }) {
-  const invoices = useMatch("/subjects/:subjectId/invoices/*");
-  const all = useMatch("/subjects/:subjectId/documents");
+function WorkspaceBrand({ root, collapsed = false }: { root: string; collapsed?: boolean }) {
   return (
-    <Button
-      component={Link}
-      to={agendaPath(root, "documents")}
-      aria-current={invoices || all ? "location" : undefined}
-      startIcon={<Receipt />}
-      data-page="documents"
-      onClick={() => open(null)}
-    >
-      Doklady
-    </Button>
+    <Link to={root} className="brand" data-action="home" title={collapsed ? "Open Accounting" : undefined}>
+      <img src="/favicon.svg" width="32" height="32" alt="" />
+      <span className="sidebar-label">Open Accounting</span>
+    </Link>
   );
 }
-function SettingsLink({ root, open }: { root: string; open: (action: null) => void }) {
-  const active = useMatch("/subjects/:subjectId/settings/*");
+
+const sidebarPreference = "open-accounting-sidebar-collapsed";
+
+function readSidebarPreference() {
+  try {
+    return localStorage.getItem(sidebarPreference) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function SidebarHint({ title, children }: { title: string | false; children: ReactElement }) {
   return (
-    <Button
-      component={Link}
-      to={root + "/settings/documents"}
-      aria-current={active ? "location" : undefined}
-      data-page="settings"
-      startIcon={<Settings />}
-      onClick={() => open(null)}
+    <Tooltip
+      title={title}
+      placement="right"
+      disableHoverListener={!title}
+      disableFocusListener={!title}
+      disableTouchListener={!title}
     >
-      Nastavení
-    </Button>
+      {children}
+    </Tooltip>
   );
 }
+
+function SidebarLink({
+  to,
+  section,
+  page,
+  label,
+  icon: Icon,
+  collapsed,
+  close,
+}: {
+  to: string;
+  section?: string;
+  page: string;
+  label: string;
+  icon: typeof OverviewIcon;
+  collapsed: boolean;
+  close: () => void;
+}) {
+  const active = useMatch({ path: section ?? to, end: page === "overview" });
+  return (
+    <SidebarHint title={collapsed && label}>
+      <Button
+        component={Link}
+        to={to}
+        aria-current={active ? (section ? "location" : "page") : undefined}
+        data-page={page}
+        startIcon={<Icon />}
+        onClick={close}
+      >
+        <span className="sidebar-label">{label}</span>
+      </Button>
+    </SidebarHint>
+  );
+}
+
 const Sidebar = memo(function Sidebar({
   root,
+  mobile,
   internal,
   owner,
   name,
-  email,
   open,
 }: {
   root: string;
+  mobile: boolean;
   internal: boolean;
   owner: boolean;
   name: string;
-  email: string;
   open: (tool: "calc" | "switch" | null) => void;
 }) {
-  const signOut = useSignOut();
-  const person = useIdentity().session?.profile;
-  const displayName = person ? person.firstName + " " + person.lastName : email;
+  const [collapsed, setCollapsed] = useState(() => !mobile && readSidebarPreference());
+  const toggleLabel = collapsed ? "Rozbalit panel" : "Sbalit panel";
+  function toggle() {
+    setCollapsed(!collapsed);
+    try {
+      localStorage.setItem(sidebarPreference, String(!collapsed));
+    } catch {
+      // Keep the toggle usable when browser storage is disabled.
+    }
+  }
+  const link = { collapsed, close: () => open(null) };
   return (
-    <SidePanel>
-      <ButtonBase component={Link} to={root} onClick={() => open(null)} className="brand" data-action="home">
-        <img src="/favicon.svg" width="32" height="32" alt="" />
-        Open Accounting
-      </ButtonBase>
-      <ButtonBase className="company" data-action="switch" onClick={() => open("switch")} title="Změnit firmu (Ctrl+U)">
-        <Business />
-        <span>
-          {name}
-          <small>{year} · CZK</small>
-        </span>
-        <Switch fontSize="small" />
-      </ButtonBase>
-      <nav>
-        <Button
-          component={NavLink}
-          to={root}
-          end
-          data-page="overview"
-          startIcon={<OverviewIcon />}
-          onClick={() => open(null)}
-        >
-          Přehled
-        </Button>
-        <h2>Agendy</h2>
-        <DocumentsLink root={root} open={open} />
-        {(Object.keys(icons) as (keyof typeof icons)[]).map((page) => {
-          const Icon = icons[page];
-          return (
-            <Button
-              key={page}
-              component={NavLink}
-              to={agendaPath(root, page)}
-              data-page={page}
-              startIcon={<Icon />}
-              onClick={() => open(null)}
-            >
-              {page === "journal" && internal ? "Interní deník" : pages[page]}
-            </Button>
-          );
-        })}
-        {owner && <SettingsLink root={root} open={open} />}
-        <h2>Nástroje</h2>
-        <Button data-action="calc" startIcon={<Calculator />} onClick={() => open("calc")}>
-          Kalkulačka DPH<kbd>F11</kbd>
-        </Button>
-        <Button component={Link} to="/laws" startIcon={<Rules />} data-page="law">
-          Katalog předpisů
-        </Button>
-        <Button component={Link} to="/security" state={{ from: root }} data-action="security" startIcon={<Members />}>
-          Zabezpečení účtu
-        </Button>
+    <SidePanel data-collapsed={collapsed} data-mobile={mobile}>
+      {!mobile && <WorkspaceBrand root={root} collapsed={collapsed} />}
+      <nav id="workspace-navigation">
+        <SidebarLink {...link} page="overview" to={root} icon={OverviewIcon} label="Přehled" />
+        <SidebarLink {...link} page="task" to={root + "/task"} icon={TaskIcon} label="Úkoly" />
+        <h2><span className="sidebar-label">Agendy</span></h2>
+        <SidebarLink {...link} page="inbox" to={root + "/inbox"} icon={InboxIcon} label="Podklady" />
+        <SidebarLink {...link} page="orders" to={root + "/orders"} icon={OrdersIcon} label="Objednávky" />
+        <SidebarLink
+          {...link}
+          page="documents"
+          to={agendaPath(root, "invoice")}
+          section={root + "/invoices"}
+          icon={Receipt}
+          label="Doklady"
+        />
+        {(Object.keys(icons) as (keyof typeof icons)[]).map((page) => (
+          <SidebarLink
+            {...link}
+            key={page}
+            page={page}
+            to={agendaPath(root, page)}
+            icon={icons[page]}
+            label={page === "journal" && internal ? "Interní deník" : pages[page]}
+          />
+        ))}
+        {owner && (
+          <SidebarLink
+            {...link}
+            page="settings"
+            to={root + "/settings/documents"}
+            section={root + "/settings"}
+            icon={Settings}
+            label="Nastavení"
+          />
+        )}
+        <h2><span className="sidebar-label">Nástroje</span></h2>
+        <SidebarHint title={collapsed && "Kalkulačka DPH (F11)"}>
+          <Button data-action="calc" startIcon={<Calculator />} onClick={() => open("calc")}>
+            <span className="sidebar-label">Kalkulačka DPH</span>
+            <kbd className="sidebar-label">F11</kbd>
+          </Button>
+        </SidebarHint>
+        <SidebarLink {...link} page="law" to="/laws" icon={Rules} label="Katalog předpisů" />
+        <SidebarHint title={collapsed && "Zabezpečení účtu"}>
+          <Button component={Link} to="/security" state={{ from: root }} data-action="security" startIcon={<Members />}>
+            <span className="sidebar-label">Zabezpečení účtu</span>
+          </Button>
+        </SidebarHint>
       </nav>
-      <div className="user">
-        <Avatar>{(person ? person.firstName[0] + person.lastName[0] : email.slice(0, 2)).toUpperCase()}</Avatar>
-        <strong title={email}>{displayName}</strong>
-        <IconButton data-action="logout" aria-label="Odhlásit se" color="inherit" onClick={signOut}>
-          <Logout />
-        </IconButton>
-      </div>
+      <Tooltip
+        title={collapsed ? `${name} · ${year} · CZK · Změnit firmu (Ctrl+U)` : "Změnit firmu (Ctrl+U)"}
+        describeChild={!collapsed}
+        placement="right"
+      >
+        <ButtonBase className="company" data-action="switch" onClick={() => open("switch")}>
+          <Business />
+          <span className="sidebar-label">
+            {name}
+            <small>{year} · CZK</small>
+          </span>
+          <Switch className="sidebar-label" fontSize="small" />
+        </ButtonBase>
+      </Tooltip>
+      {!mobile && (
+        <ButtonBase
+          className="sidebar-toggle"
+          data-action="toggle-sidebar"
+          aria-expanded={!collapsed}
+          aria-controls="workspace-navigation"
+          aria-label={toggleLabel}
+          title={collapsed ? toggleLabel : undefined}
+          onClick={toggle}
+          disableRipple
+        >
+          <CollapseIcon />
+          <span className="sidebar-label">Sbalit panel</span>
+        </ButtonBase>
+      )}
     </SidePanel>
   );
 });
 
-const Heading = memo(function Heading({
+const UserMenu = memo(function UserMenu() {
+  const { session } = useIdentity();
+  const signOut = useSignOut();
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  if (!session) return null;
+  const { profile: person, username } = session;
+  const displayName = person ? person.firstName + " " + person.lastName : username;
+  const initials = person ? person.firstName[0] + person.lastName[0] : username.slice(0, 2);
+  const close = () => setAnchor(null);
+  return (
+    <>
+      <IconButton
+        id="user-menu-button"
+        data-action="user-menu"
+        aria-label={`Uživatelská nabídka (${displayName})`}
+        title={person ? `${displayName} (${username})` : username}
+        aria-haspopup="menu"
+        aria-controls={anchor ? "user-menu" : undefined}
+        aria-expanded={Boolean(anchor)}
+        onClick={(event) => setAnchor(event.currentTarget)}
+      >
+        <Avatar>{initials.toUpperCase()}</Avatar>
+      </IconButton>
+      <UserActions
+        anchorEl={anchor}
+        open={Boolean(anchor)}
+        onClose={close}
+        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+        transformOrigin={{ vertical: "top", horizontal: "right" }}
+        slotProps={{ list: { id: "user-menu", "aria-labelledby": "user-menu-button" } }}
+      >
+        <MenuItem
+          data-action="logout"
+          onClick={() => {
+            close();
+            void signOut();
+          }}
+        >
+          <ListItemIcon>
+            <Logout fontSize="small" />
+          </ListItemIcon>
+          Odhlásit se
+        </MenuItem>
+      </UserActions>
+    </>
+  );
+});
+
+export const Heading = memo(function Heading({
   page,
   context,
-  editor = false,
 }: {
-  editor?: boolean;
-  page: Page | "overview" | "settings";
+  page: Page | "overview" | "settings" | "inbox" | "orders" | "task";
   context: Context;
 }) {
-  const {
-    root,
-    workspace: { book, role },
-    open,
-  } = context;
+  const { book } = context.workspace;
   const dispatch = useAppDispatch();
-  const mobile = useMediaQuery("(max-width: 860px)");
+  const documents = page === "invoice" || page === "purchase" || isAdvance(page);
   const label =
-    page === "settings"
-      ? "Nastavení"
-      : page === "overview"
-        ? "Přehled"
-        : page === "journal" && periodsOf(book.company)[0].regime !== "accounting"
-          ? "Interní deník"
-          : page === "invoice" || page === "purchase" || isAdvance(page)
-            ? "Doklady"
-            : pages[page];
+    page === "task"
+      ? "Úkoly"
+      : page === "inbox"
+        ? "Podklady"
+        : page === "orders"
+          ? "Objednávky"
+          : page === "settings"
+            ? "Nastavení"
+            : page === "overview"
+              ? "Přehled"
+              : page === "journal" && periodsOf(book.company)[0].regime !== "accounting"
+                ? "Interní deník"
+                : documents
+                  ? "Doklady"
+                  : pages[page];
   useEffect(() => {
     document.title = label + " · Open Accounting";
   }, [label]);
+  if (documents || page === "settings" || page === "inbox" || page === "orders" || page === "task") return null;
   return (
-    <>
-      <WorkspaceHeader>
-        {mobile && (
-          <IconButton aria-label="Menu" onClick={() => open("menu")}>
-            <Menu />
-          </IconButton>
-        )}
-        <ButtonBase className="context" onClick={() => open("switch")}>
-          {book.company.name}
-        </ButtonBase>
-        <span>/</span>
-        {label}
-        <small>{year} · CZK</small>
-      </WorkspaceHeader>
-      {!editor && page !== "settings" && (
-        <PageHeading className="heading" data-view={page}>
-          <Typography variant="h5" component="h1">
-            {label}
-          </Typography>
-          {role !== "reader" &&
-            (page === "invoice" || page === "documents" || page === "purchase" || isAdvance(page)) && (
-              <>
-                {(page === "documents" || page === "purchase") && (
-                  <Button
-                    data-action="receive"
-                    variant={page === "documents" ? "outlined" : "contained"}
-                    startIcon={<Add />}
-                    component={Link}
-                    to={agendaPath(root, "purchase") + "/new"}
-                    state={{ overlay: true }}
-                  >
-                    Přijatý doklad
-                  </Button>
-                )}
-                {(page === "invoice" || page === "documents") && (
-                  <Button
-                    data-action="issue"
-                    variant="contained"
-                    startIcon={<Add />}
-                    component={Link}
-                    to={agendaPath(root, "invoice") + "/new"}
-                    state={{ overlay: true }}
-                  >
-                    Vydat fakturu
-                  </Button>
-                )}
-                {isAdvance(page) && (
-                  <Button
-                    data-action="new-advance"
-                    variant="contained"
-                    startIcon={<Add />}
-                    component={Link}
-                    to={agendaPath(root, page) + "/new"}
-                    state={{ overlay: true }}
-                  >
-                    Nová záloha
-                  </Button>
-                )}
-              </>
-            )}
-          {page === "journal" && (
-            <Button
-              data-action="verify"
-              startIcon={<Check />}
-              variant="outlined"
-              onClick={() => {
-                try {
-                  const n = verifyBook.run(book);
-                  dispatch(
-                    actions.notify(
-                      `Kontrola v pořádku · Faktury ${n.invoices} · Přijaté ${n.purchases} · Úhrady ${n.receipts}`,
-                    ),
-                  );
-                } catch {
-                  dispatch(actions.notify("Kontrola selhala. Doklady neodpovídají výpočtům nebo vazbám v deníku."));
-                }
-              }}
-            >
-              Ověřit doklady
-            </Button>
-          )}
-        </PageHeading>
+    <PageHeading className="heading" data-view={page}>
+      <PageTitle>{label}</PageTitle>
+      {page === "journal" && (
+        <Button
+          data-action="verify"
+          startIcon={<Check />}
+          variant="outlined"
+          onClick={() => {
+            try {
+              const n = verifyBook.run(book);
+              dispatch(
+                actions.notify(
+                  `Kontrola v pořádku · Faktury ${n.invoices} · Přijaté ${n.purchases} · Úhrady ${n.receipts}`,
+                ),
+              );
+            } catch {
+              dispatch(actions.notify("Kontrola selhala. Doklady neodpovídají výpočtům nebo vazbám v deníku."));
+            }
+          }}
+        >
+          Ověřit doklady
+        </Button>
       )}
-    </>
+    </PageHeading>
   );
 });
 
@@ -419,6 +494,7 @@ const settingsGroups = [
   {
     title: "Obecné",
     links: [
+      { path: "agents", label: "Agenti", icon: BotIcon },
       { path: "registration", label: "Údaje o zápisu", icon: Business },
       { path: "vat", label: "Vztah k DPH", icon: Percent },
       { path: "", label: "Doplnit evidenci", icon: Journal },
@@ -485,6 +561,8 @@ export function SettingsLayout() {
     root,
     workspace: { book, role },
   } = context;
+  const session = useWork();
+  if (session.id) return <Navigate to={root + "/task/changes/" + session.id} replace />;
   if (role !== "owner") return <Navigate to={root} replace />;
   return (
     <>
@@ -544,14 +622,12 @@ export function AgendaRoute({ page, tab = 0, form }: AgendaProps) {
   } = context;
   const { session } = useIdentity();
   const { record } = useParams();
+  const { search } = useLocation();
   const selected = documentId(page, record);
   const write = role !== "reader";
   const list = agendaPath(root, page);
   const close = useCloseOverlay(selected ? documentPath(root, "invoice", selected) : list);
-  const rows = useMemo(
-    () => (page === "invoice" || page === "documents" ? receivables.run(book, today) : []),
-    [page, book, today],
-  );
+  const rows = useMemo(() => (page === "invoice" ? receivables.run(book, today) : []), [page, book, today]);
   const current = selected ? rows.find((r) => r.invoice.id === selected) : undefined;
   const missing =
     selected &&
@@ -563,7 +639,7 @@ export function AgendaRoute({ page, tab = 0, form }: AgendaProps) {
   if (form && !write) return <Missing to={list} message="Máte přístup pouze pro čtení." />;
   if ((form === "issue" || form === "issuedAdvance") && !book.company.registry)
     return role === "owner" ? (
-      <Navigate to={root + "/settings/registration"} replace state={{ beforeIssue: true, register: page }} />
+      <Navigate to={root + "/settings/registration"} replace state={{ beforeIssue: true, register: page, search }} />
     ) : (
       <Missing to={root} message="Před vystavením faktury musí správce doplnit údaje o zápisu" />
     );
@@ -572,7 +648,7 @@ export function AgendaRoute({ page, tab = 0, form }: AgendaProps) {
   if (form && form !== "pay" && (page === "invoice" || page === "purchase" || isAdvance(page)))
     return (
       <>
-        <Heading context={context} page={page} editor />
+        <Heading context={context} page={page} />
         <DocumentEditor page={page} />
       </>
     );

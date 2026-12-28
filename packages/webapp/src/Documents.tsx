@@ -12,6 +12,7 @@ import {
   TextField,
 } from "@mui/material";
 import { styled } from "@mui/material/styles";
+import Add from "@mui/icons-material/Add";
 import Search from "@mui/icons-material/Search";
 import Attachment from "@mui/icons-material/AttachFile";
 import Sale from "@mui/icons-material/NorthEast";
@@ -38,6 +39,146 @@ import { Tools, StatusChip } from "./layout.js";
 import { border, theme } from "./theme.js";
 import type { Context } from "./Workspace.js";
 
+const Toolbar = styled("header")({
+  flexShrink: 0,
+  "& .MuiTabs-root": {
+    minHeight: 0,
+    background: "#e9ecf4",
+    borderRadius: 13,
+  },
+  "& .MuiTabs-indicator": { display: "none" },
+  "& .MuiTabs-list": { padding: 4 },
+  "& .MuiTab-root": {
+    minHeight: 38,
+    minWidth: 0,
+    maxWidth: "none",
+    padding: "6px 16px",
+    borderRadius: 10,
+    fontSize: 14.5,
+    fontWeight: 600,
+    textTransform: "none",
+    color: "#56627b",
+    transition: "background-color 140ms, color 140ms",
+  },
+  "& .MuiTab-root:hover": { backgroundColor: "#ffffff70", color: theme.palette.text.primary },
+  "& .MuiTab-root.Mui-selected": {
+    background: "#fff",
+    color: theme.palette.text.primary,
+    boxShadow: "0 1px 4px #1922371c, 0 1px 1px #19223708",
+  },
+  "& .MuiTab-root.Mui-focusVisible": { outline: "2px solid " + theme.palette.primary.main, outlineOffset: -2 },
+  "& .MuiTab-root .MuiSvgIcon-root": {
+    padding: 3,
+    fontSize: 23,
+    borderRadius: 7,
+    marginRight: 9,
+    backgroundColor: "#dedbff",
+    color: "#5346cb",
+  },
+  "& [data-page=purchase] .MuiSvgIcon-root": { backgroundColor: "#cef1e5", color: "#08775b" },
+});
+
+const FloatingActions = styled("div")({
+  display: "grid",
+  gridTemplateColumns: "1fr 1fr",
+  position: "fixed",
+  zIndex: theme.zIndex.fab,
+  right: "clamp(24px, 3.8vw, 52px)",
+  bottom: "calc(44px + env(safe-area-inset-bottom))",
+  background: "#fff",
+  border: "1px solid #dfe3ee",
+  borderRadius: 15,
+  boxShadow: "0 3px 10px #1922370e, 0 1px 3px #1922370a",
+  "&::after": {
+    content: '""',
+    position: "absolute",
+    left: "50%",
+    top: 12,
+    bottom: 12,
+    width: 1,
+    background: "#e4e8f1",
+    pointerEvents: "none",
+  },
+  "& a": {
+    height: 44,
+    paddingInline: 14,
+    gap: 7,
+    borderRadius: "14px 0 0 14px",
+    fontSize: 13,
+    fontWeight: 500,
+    color: "#39465e",
+    whiteSpace: "nowrap",
+    transition: "background-color 120ms",
+  },
+  "& a:last-of-type": { borderRadius: "0 14px 14px 0" },
+  "& a.Mui-focusVisible": { outline: "2px solid " + theme.palette.primary.main, outlineOffset: -2 },
+  "& .MuiSvgIcon-root": { fontSize: 19, padding: 1, borderRadius: 6, background: "#efedff", color: "#5549d6" },
+  "& [data-action=receive] .MuiSvgIcon-root": { background: "#e1f6ef", color: "#08775b" },
+  "@media(hover:hover)": {
+    "& [data-action=issue]:hover": { backgroundColor: "#f6f5ff" },
+    "& [data-action=receive]:hover": { backgroundColor: "#f1faf7" },
+  },
+  "@media(max-width:850px), (max-height:735px)": {
+    right: 20,
+    bottom: "calc(18px + env(safe-area-inset-bottom))",
+  },
+  "@media(max-width:480px)": {
+    insetInline: 0,
+    marginInline: "auto",
+    width: "fit-content",
+  },
+});
+
+const directions = [
+  { page: "invoice", tab: "Vydané", Icon: Sale, action: "issue", label: "Vydat" },
+  { page: "purchase", tab: "Přijaté", Icon: Purchase, action: "receive", label: "Přijmout" },
+] as const;
+
+const DocumentHeader = memo(function DocumentHeader({
+  root,
+  list,
+  write,
+}: {
+  root: string;
+  list: "invoice" | "purchase";
+  write: boolean;
+}) {
+  return (
+    <Toolbar aria-label="Doklady">
+      <Tabs variant="fullWidth" value={list} aria-label="Směr dokladů">
+        {directions.map(({ page, tab, Icon }) => (
+          <Tab
+            key={page}
+            component={Link}
+            data-page={page}
+            label={tab}
+            value={page}
+            icon={<Icon />}
+            iconPosition="start"
+            to={agendaPath(root, page)}
+          />
+        ))}
+      </Tabs>
+      {write && (
+        <FloatingActions data-document-actions role="group" aria-label="Nový doklad">
+          {directions.map(({ page, action, label }) => (
+            <ButtonBase
+              key={page}
+              data-action={action}
+              aria-label={label + " doklad"}
+              component={Link}
+              to={agendaPath(root, page) + "/new"}
+              state={{ overlay: true }}
+            >
+              <Add /> {label}
+            </ButtonBase>
+          ))}
+        </FloatingActions>
+      )}
+    </Toolbar>
+  );
+});
+
 const Area = styled("div")({
   display: "flex",
   flexDirection: "column",
@@ -47,8 +188,17 @@ const Area = styled("div")({
   overflowY: "auto",
   "& > *": { flexShrink: 0 },
   "& > .register": { flex: "1 0 220px" },
-  "& .MuiTabs-root": { borderBottom: border, minHeight: 40 },
-  "& .MuiTab-root": { minHeight: 40, padding: "9px 18px" },
+  // Reserve space inside the register on desktop. On narrow or short screens the
+  // whole list scrolls together above the actions, including the filters and detail.
+  "&[data-write] > .register": {
+    paddingBottom: "calc(84px + env(safe-area-inset-bottom))",
+    flexBasis: 284,
+  },
+  "@media(max-width:850px), (max-height:735px)": {
+    "&[data-write]": { marginBottom: "calc(64px + env(safe-area-inset-bottom))" },
+    "&[data-write] > .register": { flexBasis: "auto", paddingBottom: 0 },
+    "&[data-write] > .register > .MuiTableContainer-root": { flex: "1 0 auto", maxHeight: "none" },
+  },
   "& .totals": { display: "grid", gap: 14, gridTemplateColumns: "repeat(3,minmax(0,1fr))" },
   "& .totals a": {
     display: "flex",
@@ -88,7 +238,6 @@ const Area = styled("div")({
   "@media(max-width:540px)": {
     "& .totals": { gridTemplateColumns: "1fr" },
     "& .totals a": { padding: "8px 12px" },
-    "& .MuiTab-root": { minWidth: 0, flex: 1 },
     "& .tools .MuiTextField-root": { flexBasis: "40%" },
     "& .tools .MuiTextField-root.search": { flexBasis: "100%" },
     "& .register table, & .register tbody": { display: "block", minWidth: 0, width: "100%" },
@@ -166,6 +315,9 @@ function OtherDetail({
         <div>
           {kinds[row.kind]}
           <b>{row.number}</b>
+          <small>
+            <Link to={root + "/inbox?record=" + encodeURIComponent(row.id)}>Podklady</Link>
+          </small>
           {row.document && <small>Doklad dodavatele {row.document}</small>}
           {applied && (
             <small>
@@ -246,7 +398,7 @@ function OtherDetail({
   );
 }
 type Props = {
-  page: Register | "documents";
+  page: Register;
   selected: string;
   tab: number;
   current?: Receivable;
@@ -318,10 +470,9 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
   const [params, update] = useSearchParams();
   const navigate = useAbsoluteNavigate();
   const write = role !== "reader";
-  const all = page === "documents",
-    out = page === "invoice" || page === "issuedAdvance";
-  const list = all ? "documents" : out ? "invoice" : "purchase";
-  const direction = all ? undefined : out ? "issued" : "received";
+  const out = page === "invoice" || page === "issuedAdvance";
+  const list = out ? "invoice" : "purchase";
+  const direction = out ? "issued" : "received";
   const term = params.get("q") ?? "",
     month = params.get("month") ?? "",
     status = page === "invoice" ? (params.get("status") ?? "") : "";
@@ -347,7 +498,7 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
     const q = term.trim().toLocaleLowerCase("cs");
     return rows.filter(
       (r) =>
-        (!direction || r.direction === direction) &&
+        r.direction === direction &&
         (!month || r.date.slice(5, 7) === month) &&
         (!status || states.get(r.id) === status) &&
         (!q ||
@@ -374,7 +525,7 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
   const suffix = filters.toString();
   const href = (r: DocumentRow) => {
     const dest = rowLink(root, r);
-    if (!suffix || all || (r.kind === "advance" && !isAdvance(page))) return dest;
+    if (!suffix || (r.kind === "advance" && !isAdvance(page))) return dest;
     return dest + (dest.includes("?") ? "&" : "?") + suffix;
   };
   useEffect(() => {
@@ -389,8 +540,7 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
         return;
       }
       if ((e.target as Element).matches("input,select,textarea,button")) return;
-      if (write && e.key === "Insert")
-        void navigate(agendaPath(root, all ? "invoice" : page) + "/new", { state: { overlay: true } });
+      if (write && e.key === "Insert") void navigate(agendaPath(root, page) + "/new", { state: { overlay: true } });
       const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
       const home = e.ctrlKey && e.key === "Home";
       if (!step && !home) return;
@@ -400,15 +550,15 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [root, page, write, filtered, id, suffix, navigate, all]);
-  const total = (dir: "issued" | "received", type: "invoice" | "advance") => {
-    const entries = base.filter((r) => r.kind === type && r.direction === dir);
+  }, [root, page, write, filtered, id, suffix, navigate]);
+  const total = (type: "invoice" | "advance") => {
+    const entries = base.filter((r) => r.kind === type);
     const value = czk(entries.reduce((sum, r) => sum + minor(r.amount), 0n));
-    const target = registerFor(dir, type);
+    const target = registerFor(direction, type);
     const url = new URLSearchParams(filters);
     url.delete("type");
-    if (type === "invoice" && (kind !== "invoice" || all)) url.set("type", type);
-    const selectedCard = dir === direction && kind === type;
+    if (type === "invoice" && kind !== "invoice") url.set("type", type);
+    const selectedCard = kind === type;
     if (type === "advance") url.delete("status");
     const to = agendaPath(root, selectedCard ? list : target);
     return (
@@ -419,7 +569,7 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
         data-page={type === "advance" ? target : undefined}
       >
         <span>
-          {type === "advance" ? "Zálohové faktury" : dir === "issued" ? "Vydané faktury" : "Přijaté faktury"}
+          {type === "advance" ? "Zálohové faktury" : out ? "Vydané faktury" : "Přijaté faktury"}
           <small>{entries.length}×</small>
         </span>
         <b>{money(value)} Kč</b>
@@ -427,136 +577,127 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
     );
   };
   return (
-    <Area>
-      <Tabs value={list} aria-label="Směr dokladů">
-        {(["invoice", "purchase", "documents"] as const).map((p, i) => (
-          <Tab
-            component={Link}
-            key={p}
-            data-page={p === "documents" ? "all" : p}
-            label={["Vydané", "Přijaté", "Všechny"][i]}
-            value={p}
-            to={agendaPath(root, p)}
-          />
-        ))}
-      </Tabs>
-      {!active && (
-        <div className="totals">
-          {total(direction ?? "issued", "invoice")}
-          {all ? total("received", "invoice") : total(direction!, "advance")}
-          <ButtonBase component={Link} to={agendaPath(root, list)}>
-            <span>Všechny doklady</span>
-            <b>{base.length}</b>
-          </ButtonBase>
-        </div>
-      )}
-      {active && current ? (
-        <Detail layout={documents.layout} root={root} row={current} write={write} tab={tab} />
-      ) : (
-        active && <OtherDetail book={book} row={active} rows={rows} write={write} root={root} />
-      )}
-      <RegisterPanel variant="outlined" className="register" ref={table}>
-        <Tools className="tools">
-          <TextField
-            className="search"
-            type="search"
-            inputRef={search}
-            placeholder="Číslo, kontakt, VS nebo popis"
-            value={term}
-            onChange={(e) => set("q", e.target.value)}
-            slotProps={{
-              input: {
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <Search fontSize="small" />
-                  </InputAdornment>
-                ),
-                endAdornment: <kbd>Ctrl K</kbd>,
-              },
-            }}
-          />
-          <TextField
-            label="Typ dokladu"
-            select
-            slotProps={select}
-            value={kind}
-            onChange={(e) => set("type", e.target.value)}
-          >
-            <option value="">Všechny typy</option>
-            {DocumentKind.options
-              .filter((k) => !out || !(k === "receipt" || k === "other"))
-              .map((k) => (
-                <option key={k} value={k}>
-                  {kinds[k]}
-                </option>
-              ))}
-          </TextField>
-          <TextField
-            select
-            label="Období"
-            slotProps={select}
-            value={month}
-            onChange={(e) => set("month", e.target.value)}
-          >
-            <option value="">Celý rok</option>
-            {months.map((s, i) => (
-              <option key={s} value={String(i + 1).padStart(2, "0")}>
-                {s}
-              </option>
-            ))}
-          </TextField>
-          {page === "invoice" && (!kind || kind === "invoice") && (
+    <>
+      <DocumentHeader root={root} list={list} write={write} />
+      <Area data-write={write || undefined}>
+        {!active && (
+          <div className="totals">
+            {total("invoice")}
+            {total("advance")}
+            <ButtonBase component={Link} to={agendaPath(root, list)}>
+              <span>Doklady celkem</span>
+              <b>{base.length}</b>
+            </ButtonBase>
+          </div>
+        )}
+        {active && current ? (
+          <Detail layout={documents.layout} root={root} row={current} write={write} tab={tab} />
+        ) : (
+          active && <OtherDetail book={book} row={active} rows={rows} write={write} root={root} />
+        )}
+        <RegisterPanel variant="outlined" className="register" ref={table}>
+          <Tools className="tools">
             <TextField
-              label="Stav faktury"
+              className="search"
+              type="search"
+              inputRef={search}
+              placeholder="Číslo, kontakt, VS nebo popis"
+              value={term}
+              onChange={(e) => set("q", e.target.value)}
+              slotProps={{
+                input: {
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <Search fontSize="small" />
+                    </InputAdornment>
+                  ),
+                  endAdornment: <kbd>Ctrl K</kbd>,
+                },
+              }}
+            />
+            <TextField
+              label="Typ dokladu"
               select
               slotProps={select}
-              value={status}
-              onChange={(e) => set("status", e.target.value)}
+              value={kind}
+              onChange={(e) => set("type", e.target.value)}
             >
-              <option value="">Všechny stavy</option>
-              {Object.entries(statuses).map(([v, n]) => (
-                <option key={v} value={v}>
-                  {n}
+              <option value="">Všechny typy</option>
+              {DocumentKind.options
+                .filter((k) => !out || !(k === "receipt" || k === "other"))
+                .map((k) => (
+                  <option key={k} value={k}>
+                    {kinds[k]}
+                  </option>
+                ))}
+            </TextField>
+            <TextField
+              select
+              label="Období"
+              slotProps={select}
+              value={month}
+              onChange={(e) => set("month", e.target.value)}
+            >
+              <option value="">Celý rok</option>
+              {months.map((s, i) => (
+                <option key={s} value={String(i + 1).padStart(2, "0")}>
+                  {s}
                 </option>
               ))}
             </TextField>
-          )}
-          {active && (
-            <Button component={Link} to={agendaPath(root, list)}>
-              Zavřít
-            </Button>
-          )}
-        </Tools>
-        <DataTable
-          labels={[
-            "Číslo",
-            "Typ",
-            "Kontakt",
-            <TableSortLabel
-              active
-              direction={ascending ? "asc" : "desc"}
-              onClick={() => set("order", ascending ? "" : "asc")}
-            >
-              {all ? "Datum" : out ? "Vystaveno" : "Přijato"}
-            </TableSortLabel>,
-            "Splatnost",
-            "Stav",
-            <span className="num">Celkem</span>,
-          ]}
-          count={filtered.length}
-        >
-          {filtered.map((r) => (
-            <Item
-              key={r.id}
-              row={r}
-              href={href(r)}
-              active={r.id === id}
-              status={states.get(r.id)}
-              attached={attached.has(r.id)}
-            />
-          ))}
-        </DataTable>
-      </RegisterPanel>
-    </Area>
+            {page === "invoice" && (!kind || kind === "invoice") && (
+              <TextField
+                label="Stav faktury"
+                select
+                slotProps={select}
+                value={status}
+                onChange={(e) => set("status", e.target.value)}
+              >
+                <option value="">Všechny stavy</option>
+                {Object.entries(statuses).map(([v, n]) => (
+                  <option key={v} value={v}>
+                    {n}
+                  </option>
+                ))}
+              </TextField>
+            )}
+            {active && (
+              <Button component={Link} to={agendaPath(root, list)}>
+                Zavřít
+              </Button>
+            )}
+          </Tools>
+          <DataTable
+            labels={[
+              "Číslo",
+              "Typ",
+              "Kontakt",
+              <TableSortLabel
+                active
+                direction={ascending ? "asc" : "desc"}
+                onClick={() => set("order", ascending ? "" : "asc")}
+              >
+                {out ? "Vystaveno" : "Přijato"}
+              </TableSortLabel>,
+              "Splatnost",
+              "Stav",
+              <span className="num">Celkem</span>,
+            ]}
+            count={filtered.length}
+          >
+            {filtered.map((r) => (
+              <Item
+                key={r.id}
+                row={r}
+                href={href(r)}
+                active={r.id === id}
+                status={states.get(r.id)}
+                attached={attached.has(r.id)}
+              />
+            ))}
+          </DataTable>
+        </RegisterPanel>
+      </Area>
+    </>
   );
 }

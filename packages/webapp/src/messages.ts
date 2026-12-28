@@ -2,6 +2,20 @@ import { ContractError, isDiagnosticCode } from "@open-accounting/ontology";
 import { formatDiagnostic } from "./i18n/index.js";
 
 const messages: Record<string, string> = {
+  "empty-task": "Přidejte zadání nebo podklady",
+  "task-taken": "Už jste mezi řešiteli úkolu",
+  "task-completion-required": "Tento návrh můžete přijmout při dokončení úkolu",
+  "agent-review-required": "Návrhy agenta musí schválit člověk",
+  "task-closed": "Úkol je uzavřený nebo nedostupný",
+  "task-in-review": "Úkol čeká na kontrolu. Nejdřív ho vraťte k doplnění",
+  "unfinished-work": "Zkontrolujte všechny otevřené návrhy a rozhodněte o nich při dokončení úkolu",
+  "stale-task": "Úkol se mezitím změnil. Zkontrolujte poslední příspěvky",
+  "stale-work": "Návrh nebo jeho podklady se změnily. Zkontrolujte aktuální náhled.",
+  "agent-denied": "Agent nemá oprávnění",
+  "empty-work": "Doplňte alespoň jednu změnu",
+  "request-id-reused": "Tato operace již byla použita s jinými údaji",
+  "work-file": "Přílohu přidejte do Podkladů před zahájením práce",
+  "stale-evidence": "Podklady se mezitím změnily. Načtěte aktuální stav a zkontrolujte své změny.",
   "invalid-upload": "Zkontrolujte název a formát souboru",
   "renderer-busy": "Náhledy jsou právě vytížené, zkuste to znovu za chvíli",
   "invalid-template": "Zkontrolujte obsah ZIP a soubor index.hbs podle vzorové šablony",

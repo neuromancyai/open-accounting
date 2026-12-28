@@ -24,7 +24,10 @@ type Identity = { session: Session | null; change: (session: Session | null, to:
 const IdentityContext = createContext<Identity | null>(null);
 export const useIdentity = () => useContext(IdentityContext)!;
 
-const noticeSx = { pointerEvents: "none" } as const;
+const noticeSx = {
+  pointerEvents: "none",
+  "body:has([data-document-actions]) &": { bottom: "calc(100px + env(safe-area-inset-bottom))" },
+} as const;
 
 const Notices = memo(function Notices() {
   const message = useAppSelector((s) => s.view.notice);
@@ -115,8 +118,8 @@ export function useSignOut() {
 }
 
 function SignInRedirect() {
-  const { pathname } = useLocation();
-  return <Navigate to="/sign-in" replace state={{ from: pathname }} />;
+  const { pathname, search, hash } = useLocation();
+  return <Navigate to="/sign-in" replace state={{ from: pathname + search + hash }} />;
 }
 
 export function Protected() {

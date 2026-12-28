@@ -16,9 +16,11 @@ async function startLocalDatabase(binary: string, ini: string, url: string) {
     client.once("error", () => resolve(false));
   });
   if (await listening()) return;
+  // The detached database process outlives Cloud and needs no model credentials.
+  const { OPENAI_API_KEY, ...env } = process.env;
   const server = spawn(resolve(binary), [
     "--defaults-file=" + resolve(ini), "--bind-address=127.0.0.1", "--port=" + dsn.port,
-  ], { detached: true, stdio: "ignore", windowsHide: true });
+  ], { detached: true, stdio: "ignore", windowsHide: true, env });
   await new Promise<void>((resolve, reject) => {
     server.once("spawn", resolve);
     server.once("error", reject);

@@ -10,7 +10,7 @@ try {
   const [operation, id] = process.argv.slice(2);
   if (operation === "upgrade" || operation === "upgrade-test") {
     await upgradeProfiles(orm);
-    console.log("Account profiles, contacts and document files are ready.");
+    console.log("Account profiles, contacts, document files and evidence history are ready.");
   } else if (operation === "init" || operation === "init-test") {
     // Bootstrap an empty database only. Never drop or synchronize a populated schema.
     await orm.schema.create();

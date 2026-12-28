@@ -1,8 +1,18 @@
+import { workTables, upgradeWork, direct, human, saveRevision, RecognitionRow } from "./workTables.js";
+import { queueRecognition } from "./recognition.js";
+import { commandResult, evidenceContext, evidenceEffect, simulate, WorkCommand } from "@open-accounting/ontology";
 import { randomUUID } from "node:crypto";
 import { defineEntity, p, LockMode, type InferEntity } from "@mikro-orm/core";
 import { MikroORM, type EntityManager } from "@mikro-orm/mariadb";
 import {
   execute,
+  processEvidence,
+  evidenceTranscriptions,
+  EvidenceAction,
+  emptyEvidence,
+  type EvidenceEntry,
+  type EvidenceState,
+  type RecognitionData,
   issue,
   Sale,
   saveContact,
@@ -147,6 +157,18 @@ export const FileRow = defineEntity({
     contents: p.blob().columnType("mediumblob"),
   },
 });
+export const EvidenceRow = defineEntity({
+  name: "EvidenceEvent",
+  properties: {
+    seq: p.integer().primary().autoincrement(),
+    subject: p.manyToOne(Subject).mapToPk(),
+    user: user(),
+    created: when(),
+    request: p.string().length(64),
+    action: p.json<EvidenceEntry["action"]>(),
+  },
+  uniques: [{ properties: ["subject", "request"] }],
+});
 export const RecordRow = defineEntity({
   name: "BookRecord",
   properties: {
@@ -172,7 +194,21 @@ export async function connect(url: string) {
     user: decodeURIComponent(dsn.username),
     password: decodeURIComponent(dsn.password),
     charset: "utf8mb4",
-    entities: [User, Key, Ticket, Code, Recovery, AuthSession, Subject, Membership, RecordRow, FileRow, ContactRow],
+    entities: [
+      User,
+      Key,
+      Ticket,
+      Code,
+      Recovery,
+      AuthSession,
+      Subject,
+      Membership,
+      RecordRow,
+      FileRow,
+      ContactRow,
+      EvidenceRow,
+      ...workTables,
+    ],
   });
 }
 export type Database = Awaited<ReturnType<typeof connect>>;
@@ -183,6 +219,10 @@ export async function upgradeProfiles(db: Database) {
     ADD COLUMN IF NOT EXISTS first_name VARCHAR(80) NULL,
     ADD COLUMN IF NOT EXISTS last_name VARCHAR(80) NULL`);
   const em = db.em.fork();
+  await upgradeWork(em);
+  await em.execute(`CREATE TABLE IF NOT EXISTS evidence_event (
+ seq int AUTO_INCREMENT PRIMARY KEY,subject_id varchar(64) NOT NULL,user_id varchar(64) NOT NULL, created bigint NOT NULL, request varchar(64) NOT NULL, action json NOT NULL,
+ FOREIGN KEY(subject_id) REFERENCES subject(id), FOREIGN KEY(user_id) REFERENCES account_user(id), UNIQUE(subject_id,request)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   await em.execute(`CREATE TABLE IF NOT EXISTS address_contact (
  id varchar(64) PRIMARY KEY, subject_id varchar(64) NOT NULL, details json NOT NULL,
  FOREIGN KEY(subject_id) REFERENCES subject(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
@@ -190,8 +230,27 @@ export async function upgradeProfiles(db: Database) {
  id varchar(64) PRIMARY KEY, subject_id varchar(64) NOT NULL, source varchar(100) NULL,
  name varchar(128) NOT NULL, size int NOT NULL,contents mediumblob NOT NULL,
  FOREIGN KEY(subject_id) REFERENCES subject(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await backfillReceivedFiles(em);
 }
 export type EM = EntityManager;
+// Keep the bytes in document_file. A legacy attachment has no uploader metadata.
+// The record's account satisfies the FK, while replay identifies the migration as the actor.
+export async function backfillReceivedFiles(em: EM) {
+  await em.execute(
+    `INSERT INTO evidence_event (subject_id, user_id, created, request, action)
+     SELECT f.subject_id, r.user_id, ?, f.id,
+       JSON_OBJECT('type', 'upload', 'origin', 'backfill', 'record', f.source,
+         'file', JSON_OBJECT('id', f.id, 'name', f.name, 'size', f.size, 'sha256', SHA2(f.contents, 256)))
+     FROM document_file f
+     JOIN book_record r ON r.subject_id = f.subject_id AND r.source = f.source
+     LEFT JOIN evidence_event e ON e.subject_id = f.subject_id AND e.request = f.id
+     WHERE f.source IS NOT NULL AND f.source <> 'intake' AND e.seq IS NULL
+       AND (JSON_UNQUOTE(JSON_EXTRACT(r.result, '$.direction')) = 'received'
+         OR JSON_TYPE(JSON_EXTRACT(r.result, '$.supplier')) = 'OBJECT')
+     ORDER BY r.seq, f.id`,
+    [Date.now()],
+  );
+}
 export const lock = { lockMode: LockMode.PESSIMISTIC_WRITE } as const;
 const year = profile.from.slice(0, 4);
 function context(unit: InferEntity<typeof Subject>, role: Context["role"]): Context {
@@ -234,6 +293,8 @@ async function persistSubject(em: EM, account: Account, identity: NewCompany) {
   const unit = em.create(Subject, { id: randomUUID(), identity, year });
   em.create(Membership, { subject: unit.id, user: account.id, role: "owner" });
   await em.flush();
+  direct(em, account, unit.id, "company", unit.id, null, identity);
+  await em.flush();
   return context(unit, "owner");
 }
 async function changeSettings(em: EM, account: Account, subject: string, update: (book: Book) => Company) {
@@ -242,6 +303,7 @@ async function changeSettings(em: EM, account: Account, subject: string, update:
     check(current.role === "owner", 403, "owner-required");
     const unit = await tx.findOneOrFail(Subject, { id: subject });
     const company = update(current.book);
+    direct(tx, account, subject, "company", subject, current.book.company, company);
     unit.identity = { ...company, documents: current.documents };
     return { ...current, book: { ...current.book, company } };
   });
@@ -270,6 +332,7 @@ export function updateDocuments(em: EM, account: Account, subject: string, input
         422,
         "unknown-template",
       );
+    direct(tx, account, subject, "settings", subject, current.documents, documents);
     unit.identity = { ...current.book.company, documents };
     return { ...current, documents };
   });
@@ -314,11 +377,15 @@ export async function changeVat(em: EM, account: Account, subject: string, input
   }
   return changeSettings(em, account, subject, (book) => updateVatHistory.run(book, change, confirmedDic));
 }
-export async function workspace(em: EM, account: Account, subject: string, writing = false): Promise<Workspace> {
+export async function subjectAccess(em: EM, account: Account, subject: string, writing = false) {
   const grant = await em.findOne(Membership, { user: account.id, subject }, writing ? lock : {});
   check(grant, 403, "company-access-denied");
   if (writing) check(grant.role !== "reader", 403, "write-access-denied");
   const unit = await em.findOneOrFail(Subject, { id: subject }, writing ? lock : {});
+  return { role: grant.role, unit };
+}
+export async function workspace(em: EM, account: Account, subject: string, writing = false): Promise<Workspace> {
+  const { role, unit } = await subjectAccess(em, account, subject, writing);
   const rows = await em.find(RecordRow, { subject }, { orderBy: { seq: "asc" } });
   const supporting: SupportingDocument[] = [];
   const advances: Advance[] = [];
@@ -335,11 +402,15 @@ export async function workspace(em: EM, account: Account, subject: string, writi
   // Keep mutable preferences out of the trading identity frozen on each document.
   const { documents = { series: defaultSeries(), layout: "classic" }, ...company } = unit.identity;
   const contacts = (await em.find(ContactRow, { subject })).map(({ id, details }) => ({ ...details, id }));
-  const files = (await em.find(FileRow, { subject }, { fields: ["id", "name", "size", "source"] })).map(
-    ({ id, name, size, source }) => ({ id, name, size, source: source ?? null }),
-  );
+  const files = (
+    await em.find(
+      FileRow,
+      { subject, $or: [{ source: null }, { source: { $nin: ["intake"] } }] },
+      { fields: ["id", "name", "size", "source"] },
+    )
+  ).map(({ id, name, size, source }) => ({ id, name, size, source: source ?? null }));
   return {
-    role: grant.role,
+    role,
     documents,
     contacts,
     files,
@@ -350,37 +421,64 @@ export async function apply(
   em: EM,
   account: Account,
   subject: string,
-  { command, requestId, pdf }: Mutation,
+  { command, requestId, pdf, supplyId, evidenceId }: Mutation,
 ): Promise<Workspace> {
   check(typeof requestId === "string" && /^[\w-]{8,80}$/.test(requestId), 400, "invalid-request-id");
   return em.transactional(async (tx) => {
     const current = await workspace(tx, account, subject, true);
+    if (evidenceId !== undefined) {
+      parseContract(z.uuid(), evidenceId);
+      check(pdf === undefined && supplyId === undefined && command?.type !== "settle", 422, "document-link");
+    }
     const uploaded = pdf !== undefined ? readUpload(pdf, "pdf") : null;
+    const digest = uploaded && createHash("sha256").update(uploaded.contents).digest("hex");
+    const sourceSupply = supplyId === undefined ? undefined : parseContract(z.uuid(), supplyId);
     const payload = uploaded
       ? JSON.stringify({
           command,
+          sourceSupply,
           name: uploaded.name,
-          digest: createHash("sha256").update(uploaded.contents).digest("hex"),
+          digest,
         })
-      : JSON.stringify(command);
+      : JSON.stringify(evidenceId ? { command, evidenceId } : sourceSupply ? { command, sourceSupply } : command);
     check(typeof payload === "string" && Buffer.byteLength(payload) <= 65000, 413, "body-too-large");
     const old = await tx.findOne(RecordRow, { subject, request: requestId });
     if (old) {
       check(old.user === account.id && old.payload === payload, 409, "request-id-reused");
       return current;
     }
+    const persistRecord = (result: ReturnType<typeof commandResult>) =>
+      tx.create(RecordRow, {
+        created: Date.now(),
+        subject,
+        user: account.id,
+        request: requestId,
+        source: result.id,
+        payload,
+        result,
+      });
+    if (evidenceId) {
+      // Immediate and staged saves use the same financial operation and ordinary evidence link.
+      // Keep the original file in intake and persist both effects under one request/transaction.
+      const id = randomUUID();
+      const actor = human(account);
+      const operation = parseContract(WorkCommand, { type: command?.type, data: command?.data, evidenceId });
+      const change = { title: operation.type, sources: [evidenceId], operations: [{ id, command: operation }] };
+      const evidence = await readEvidence(tx, subject, current.book);
+      const trial = simulate.run({ ...current, evidence }, change, account.id, Date.now());
+      persistRecord(trial.records[0].result);
+      for (const entry of trial.entries)
+        tx.create(EvidenceRow, { subject, user: account.id, request: entry.id, created: entry.at, action: entry.action });
+      saveRevision(tx, subject, id, actor, "committed", {
+        author: actor,
+        immediate: true,
+        change,
+        preview: trial.preview,
+      });
+      return { ...current, book: trial.state.book };
+    }
     const book: Book = execute(current.book, command);
-    const result = (
-      command.type === "document"
-        ? book.supporting!
-        : command.type === "advance"
-          ? book.advances!
-          : command.type === "issue"
-            ? book.invoices
-            : command.type === "receive"
-              ? book.purchases!
-              : book.receipts
-    ).at(-1)!;
+    const result = commandResult(book, command.type);
     if (!("reference" in result)) {
       const party = "party" in result ? result.party : "buyer" in result ? result.buyer : result.supplier;
       if (party.contactId)
@@ -390,21 +488,44 @@ export async function apply(
           "unknown-contact",
         );
     }
-    const files = [...current.files];
+    let attachment: FileInfo | undefined;
     if (uploaded) {
       check("supplier" in result || ("direction" in result && result.direction === "received"), 422, "received-only");
-      files.push(persistFile(tx, subject, result.id, uploaded));
+      attachment = persistFile(tx, subject, result.id, uploaded);
     }
-    tx.create(RecordRow, {
-      created: Date.now(),
+    direct(
+      tx,
+      account,
       subject,
-      user: account.id,
-      request: requestId,
-      source: result.id,
-      payload,
-      result,
-    });
-    return { ...current, book, files };
+      command.type,
+      result.id,
+      null,
+      {
+        record: result,
+        supplyId: sourceSupply,
+        file: attachment,
+      },
+      undefined,
+      parseContract(WorkCommand, {
+        type: command.type,
+        data: command.data,
+        ...(sourceSupply && { supplyId: sourceSupply }),
+      }),
+    );
+    if (sourceSupply || attachment) {
+      let state = await readEvidence(tx, subject, current.book);
+      if (sourceSupply) {
+        check(command.type === "issue" || command.type === "receive", 422, "document-link");
+        state = appendEvidence(tx, account, subject, book, state, randomUUID(), {
+          type: "invoice",
+          supply: sourceSupply,
+          record: result.id,
+        });
+      }
+      if (attachment && digest) appendReceived(tx, account, subject, book, state, attachment, digest);
+    }
+    persistRecord(result);
+    return { ...current, book, files: attachment ? [...current.files, attachment] : current.files };
   });
 }
 
@@ -419,6 +540,20 @@ export function putContact(em: EM, account: Account, subject: string, input: unk
       check(row, 404, "unknown-contact");
       row.details = details;
     } else tx.create(ContactRow, { id: key, subject, details });
+    direct(
+      tx,
+      account,
+      subject,
+      "contact",
+      key,
+      state.contacts.find((c) => c.id === key) ?? null,
+      {
+        id: key,
+        ...details,
+      },
+      undefined,
+      { type: "contact", id, data: details },
+    );
     return { ...state, contacts: [...state.contacts.filter((c) => c.id !== key), { id: key, ...details }] };
   });
 }
@@ -447,6 +582,7 @@ function readUpload(input: Upload, kind: "zip" | "pdf") {
 function persistFile(tx: EM, subject: string, source: string | null, file: ReturnType<typeof readUpload>): FileInfo {
   const info = { id: randomUUID(), source, name: file.name, size: file.contents.length };
   tx.create(FileRow, { ...info, subject, contents: file.contents });
+  if (source !== null) queueRecognition(tx, subject, info.id);
   return info;
 }
 export function attach(em: EM, account: Account, subject: string, input: unknown) {
@@ -466,6 +602,12 @@ export function attach(em: EM, account: Account, subject: string, input: unknown
     const file = readUpload(upload, source === null ? "zip" : "pdf");
     if (source === null) await processTemplate(file.contents);
     const info = persistFile(tx, subject, source, file);
+    if (source !== null) {
+      const state = await readEvidence(tx, subject, ws.book);
+      const digest = createHash("sha256").update(file.contents).digest("hex");
+      appendReceived(tx, account, subject, ws.book, state, info, digest);
+    }
+    direct(tx, account, subject, "file", info.id, null, info);
     return { ...ws, files: [...ws.files, info] };
   });
 }
@@ -495,4 +637,116 @@ export async function previewExample(em: EM, account: Account, subject: string, 
   // Use the ordinary calculation contract with a disposable book. This never allocates a number or writes a record.
   const invoice = issue.run({ company: issuer, invoices: [], receipts: [] }, sale);
   return processTemplate(Buffer.from(file.contents), invoice);
+}
+
+export async function readEvidence(em: EM, subject: string, book: Book) {
+  const rows = await em.find(EvidenceRow, { subject }, { orderBy: { seq: "asc" } });
+  const entries = rows.map(({ request, user, created, action }) => ({
+    id: request,
+    actor: action.type === "upload" && action.origin === "backfill" ? "system:backfill" : user,
+    at: created,
+    action,
+  }));
+  const results = new Map<string, { at: number; data: RecognitionData }>();
+  const pendingFiles: string[] = [];
+  for (const { file, status, result } of await em.find(RecognitionRow, { subject })) {
+    if (status === "queued" || status === "processing") pendingFiles.push(file);
+    if (status === "recognized" && result?.status === "recognized") results.set(file, result);
+  }
+  const ctx = { ...evidenceContext(book), transcriptions: evidenceTranscriptions(entries, results) };
+  const state = entries.reduce((s, entry) => processEvidence.run(s, entry, ctx), emptyEvidence());
+  // Only new commands are gated. Historical entries must always be replayable.
+  return pendingFiles.length ? { ...state, pendingFiles } : state;
+}
+export async function evidence(em: EM, account: Account, subject: string) {
+  return em.transactional(async (tx) => {
+    const { book } = await workspace(tx, account, subject);
+    return readEvidence(tx, subject, book);
+  });
+}
+function appendEvidence(
+  tx: EM,
+  account: Account,
+  subject: string,
+  book: Book,
+  state: EvidenceState,
+  request: string,
+  action: EvidenceEntry["action"],
+) {
+  const created = Date.now();
+  const result = processEvidence.run(
+    state,
+    { id: request, actor: account.id, at: created, action },
+    evidenceContext(book),
+  );
+  tx.create(EvidenceRow, { subject, user: account.id, created, request, action });
+  return result;
+}
+function appendReceived(
+  tx: EM,
+  account: Account,
+  subject: string,
+  book: Book,
+  state: EvidenceState,
+  { id, name, size, source }: FileInfo,
+  sha256: string,
+) {
+  check(source && source !== "intake", 422, "received-only");
+  appendEvidence(tx, account, subject, book, state, id, {
+    type: "upload",
+    record: source,
+    file: { id, name, size, sha256 },
+  });
+}
+const editEvidence = z.strictObject({ requestId: z.uuid(), revision: z.int().nonnegative(), action: EvidenceAction });
+const intake = z.strictObject({ requestId: z.uuid(), upload: fileSchema.strict() });
+export function changeEvidence(em: EM, account: Account, subject: string, input: unknown, upload = false) {
+  return em.transactional(async (tx) => {
+    const { book } = await workspace(tx, account, subject, true);
+    const data = upload ? parseContract(intake, input) : parseContract(editEvidence, input);
+    const state = await readEvidence(tx, subject, book);
+    const previous = state.history.find((e) => e.id === data.requestId);
+    let action: EvidenceEntry["action"];
+    if ("upload" in data) {
+      const { name, base64 } = data.upload;
+      const contents = Buffer.from(base64, "base64");
+      check(contents.length > 0 && contents.length <= 5 * 1024 * 1024, 413, "body-too-large");
+      check(
+        /\.(pdf|jpe?g|png|webp|heic|tiff?|isdocx?|xml|ndjson|jsonl|csv|txt|eml|docx|xlsx|odt|ods)$/i.test(name) &&
+          contents.toString("base64") === base64,
+        422,
+        "invalid-upload",
+      );
+      const sha256 = createHash("sha256").update(contents).digest("hex");
+      const id =
+        previous?.action.type === "upload"
+          ? previous.action.file.id
+          : persistFile(tx, subject, "intake", { name, contents }).id;
+      action = { type: "upload", file: { id, name, size: contents.length, sha256 } };
+    } else action = data.action;
+    if (previous) {
+      check(
+        previous.actor === account.id && JSON.stringify(previous.action) === JSON.stringify(action),
+        409,
+        "request-id-reused",
+      );
+      return state;
+    }
+    if ("revision" in data) check(data.revision === state.history.length, 409, "stale-evidence");
+    const next = appendEvidence(tx, account, subject, book, state, data.requestId, action);
+    if (action.type === "upload") next.pendingFiles = [...(state.pendingFiles ?? []), action.file.id];
+    const effect = evidenceEffect(state, next, next.history.at(-1)!);
+    direct(
+      tx,
+      account,
+      subject,
+      effect.kind,
+      effect.target,
+      null,
+      null,
+      effect,
+      action.type === "upload" ? undefined : { type: "evidence", data: action },
+    );
+    return next;
+  });
 }

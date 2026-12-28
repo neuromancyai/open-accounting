@@ -3,6 +3,7 @@ import { requiredText, DateOnly, ProfileDay, Amount } from "./primitive.js";
 import { Party } from "./party.js";
 import { Company } from "./subject.js";
 import { Entry } from "./journal.js";
+import { law } from "../statutes/index.js";
 
 export const Rate = z.literal([12, 21], { error: "unsupported-rate" });
 export type Rate = z.infer<typeof Rate>;
@@ -10,9 +11,18 @@ export const SaleRate = Rate.nullable();
 export type SaleRate = z.infer<typeof SaleRate>;
 const Tax = z.object({ taxableOn: ProfileDay.nullable(), rate: SaleRate, net: Amount, vat: Amount, gross: Amount });
 export const DocumentReference = z.string().regex(/^\d{0,10}$/, "invalid-variable-symbol");
+export const DocumentBankAccount = requiredText(64).meta({
+  title: "Číslo účtu / IBAN",
+  "x-ontology": {
+    id: "cz.document.bank-account",
+    kind: "entity",
+    definition: "Volitelný údaj o účtu pro úhradu uvedený na dokladu. Vlastníka účtu neověřujeme.",
+    sources: [law.document, law.details],
+  },
+});
 const Header = z.object({
   variableSymbol: DocumentReference.optional(),
-  bankAccount: requiredText(64).optional(),
+  bankAccount: DocumentBankAccount.optional(),
   number: requiredText(40),
   suppliedOn: ProfileDay,
   issuedOn: ProfileDay,

@@ -18,6 +18,7 @@ export const en = {
   "invalid-contact-email": "Enter a valid email address",
   "duplicate-contact": "This registration number belongs to an existing contact",
   "document-link": "Choose a matching document for this partner and VAT rate",
+  "recognition-pending": "Wait for document recognition to finish",
   "document-dates": "Check the document dates",
   "document-inconsistent": "The linked document differs from its source data",
   "document-over-limit": "The amount exceeds the available taxable base",
@@ -77,10 +78,12 @@ export const en = {
   "registry-kind": "Select the matching business type",
   "unsupported-subject": "Unsupported business type",
   "inactive-subject": "This business has ceased to exist",
+  "invalid-dependency": "Operation identifiers must be unique and dependencies must come first",
   "invalid-request": "Check the input format",
 } satisfies Record<DiagnosticCode, string>;
 
 export const definitions: Readonly<Record<string, string>> = {
+  "cz.work.simulate": "Preview related changes and their effects before applying them",
   "cz.ico": "Czech business identification number",
   "cz.dic": "Czech tax identification number",
   "cz.dic.prefix": "Czech tax identifier prefix",
@@ -98,6 +101,8 @@ export const definitions: Readonly<Record<string, string>> = {
   "cz.advance.request": "Record an advance payment request",
   "cz.document.number": "Suggest the next document number in a series",
   "cz.party.contact": "Business partner contact details",
+  "cz.evidence.review": "Review and link evidence without posting to the journal",
+  "cz.trade.event": "Record orders, deliveries and supplies by line item",
   "cz.document.record": "Record supporting and linked documents",
   "cz.sale.issue": "Issue a sales invoice",
   "cz.purchase.receive": "Record an incoming invoice",

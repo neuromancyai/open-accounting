@@ -4,6 +4,12 @@ import { theme, border, compact } from "./theme.js";
 
 export const PageMain = styled("main")({ minWidth: 0, flex: 1, display: "flex", flexDirection: "column" });
 
+export const PageTitle = styled("h1")({
+  ...theme.typography.h5,
+  margin: 0,
+  "@media (max-width: 600px)": { fontSize: 21 },
+});
+
 export const PageHeading = styled("div")({
   display: "flex",
   alignItems: "center",
@@ -13,7 +19,6 @@ export const PageHeading = styled("div")({
   "& .MuiButton-root.MuiButton-contained": { padding: "8px 18px" },
   "@media (max-width: 720px)": {
     gap: 4,
-    "& h1": { fontSize: 20 },
     "& .MuiButton-root": { fontSize: 12, padding: "7px 10px" },
   },
 });

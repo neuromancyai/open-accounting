@@ -1,3 +1,4 @@
+import { useWork } from "./WorkSession.js";
 import { useState, type ChangeEvent } from "react";
 import { Alert, Button, LinearProgress, TextField } from "@mui/material";
 import { styled } from "@mui/material/styles";
@@ -30,12 +31,85 @@ export function toUpload(file: File): Promise<Upload> {
     reader.readAsDataURL(file);
   });
 }
-async function download(scope: Scope, file: FileInfo) {
+type FileRef = Pick<FileInfo, "id" | "name">;
+
+async function fetchFile(scope: Scope, file: FileRef) {
   const res = await fetch("/api/companies/" + scope.company + "/files/" + file.id, {
     headers: { "x-accounting-user": scope.username },
   });
   if (!res.ok) throw new Error();
-  saveBlob(await res.blob(), file.name);
+  return res.blob();
+}
+
+export async function download(scope: Scope, file: FileRef) {
+  saveBlob(await fetchFile(scope, file), file.name);
+}
+
+// A blob opened in a tab shares the app's origin. Never render uploaded markup or scripts.
+const previews = new Map([
+  ["pdf", "application/pdf"],
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["png", "image/png"],
+  ["apng", "image/apng"],
+  ["gif", "image/gif"],
+  ["webp", "image/webp"],
+  ["avif", "image/avif"],
+  ["bmp", "image/bmp"],
+  ["txt", "text/plain"],
+  ["json", "text/plain"],
+  ["mp3", "audio/mpeg"],
+  ["wav", "audio/wav"],
+  ["ogg", "audio/ogg"],
+  ["mp4", "video/mp4"],
+  ["webm", "video/webm"],
+]);
+
+export function previewType(name: string) {
+  const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  return name.includes(".") ? previews.get(extension) : undefined;
+}
+
+async function matchesPreview(file: Blob, type: string) {
+  if (type === "text/plain") {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    return !text.includes("\0");
+  }
+  const { fileTypeFromBlob } = await import("file-type");
+  const detected = await fileTypeFromBlob(file);
+  return detected?.mime === type || (type === "image/png" && detected?.mime === "image/apng");
+}
+
+export async function openEvidenceFile(scope: Scope, file: FileRef) {
+  const type = previewType(file.name);
+  if (!type || (type === "application/pdf" && navigator.pdfViewerEnabled === false)) return download(scope, file);
+  if (/^(audio|video)\//.test(type) && !document.createElement("video").canPlayType(type)) return download(scope, file);
+
+  // Open during the click, before the authenticated request consumes the user gesture.
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) return download(scope, file);
+  tab.opener = null;
+  tab.document.title = file.name;
+  try {
+    const data = await fetchFile(scope, file);
+    const matches = await matchesPreview(data, type).catch(() => false);
+    if (tab.closed) return;
+    if (!matches) {
+      tab.close();
+      return saveBlob(data, file.name);
+    }
+    const mime = type === "text/plain" ? "text/plain;charset=utf-8" : type;
+    const url = URL.createObjectURL(data.slice(0, data.size, mime));
+    tab.location.replace(url);
+    const release = window.setInterval(() => {
+      if (!tab.closed) return;
+      window.clearInterval(release);
+      URL.revokeObjectURL(url);
+    }, 5000);
+  } catch (error) {
+    tab.close();
+    throw error;
+  }
 }
 function saveBlob(data: Blob, name: string) {
   const link = document.createElement("a");
@@ -99,6 +173,7 @@ export function Files({
   onUploaded?: (id: string) => void;
 }) {
   const { scope, workspace } = useOutletContext<Context>();
+  const session = useWork();
   const files = workspace.files.filter((f) => f.source === source);
   const dispatch = useAppDispatch();
   const [upload] = api.useUploadMutation({ selectFromResult: () => ({}) });
@@ -125,7 +200,7 @@ export function Files({
           Stáhnout vzor ZIP
         </Button>
       )}
-      {workspace.role !== "reader" && (
+      {!session.id && workspace.role !== "reader" && (
         <FilePicker
           template={template}
           busy={busy}

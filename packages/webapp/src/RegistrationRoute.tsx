@@ -21,6 +21,8 @@ export function RegistrationRoute() {
   const { state } = useLocation();
   const fromIssue = state?.beforeIssue === true;
   const register = state?.register === "issuedAdvance" ? "issuedAdvance" : "invoice";
+  const search = fromIssue && typeof state.search === "string" ? state.search : "";
+  const evidence = new URLSearchParams(search).get("evidence");
   const dispatch = useAppDispatch();
   const [update, { isLoading, error, isSuccess }] = api.useUpdateRegistrationMutation();
   const { control, handleSubmit, watch } = useForm<Registration>({
@@ -35,7 +37,8 @@ export function RegistrationRoute() {
   });
   const type = watch("type");
   if (role !== "owner") return <Navigate to={root} replace />;
-  if (isSuccess && registry) return <Navigate to={fromIssue ? agendaPath(root, register) + "/new" : root} replace />;
+  if (isSuccess && registry)
+    return <Navigate to={fromIssue ? { pathname: agendaPath(root, register) + "/new", search } : root} replace />;
   async function save(record: Registration) {
     const { data } = await update({ scope, data: record });
     if (!data) return;
@@ -107,7 +110,11 @@ export function RegistrationRoute() {
           })}
           {error && <Alert severity="error">{errorText(error)}</Alert>}
           <FormActions className="setup-actions">
-            <Button component={Link} to={root} disabled={isLoading}>
+            <Button
+              component={Link}
+              to={evidence ? root + "/inbox/" + encodeURIComponent(evidence) : root}
+              disabled={isLoading}
+            >
               Zrušit
             </Button>
             <LoaderButton loading={isLoading}>{fromIssue ? "Uložit a pokračovat" : "Uložit"}</LoaderButton>

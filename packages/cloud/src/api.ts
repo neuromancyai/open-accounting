@@ -1,5 +1,11 @@
+import type { ChangeSet, Preview, WorkOperation } from "@open-accounting/ontology";
 import type {
   Book,
+  EvidenceState,
+  EvidenceAction,
+  EvidenceReferences,
+  RecognitionClassification,
+  RecognitionData,
   Contact,
   ContactInput,
   NumberSeries,
@@ -29,7 +35,12 @@ export type PublicStats = { year: number; users: number; invoices: number; total
 export type RegistrySearch = { name: string; start: number };
 export type Upload = { name: string; base64: string };
 export type FileInfo = { id: string; name: string; size: number; source: string | null };
-export type Mutation = { requestId: string; command: Command; pdf?: Upload };
+export type RecognitionView = (
+  | { status: "queued" | "processing" | "unsupported" | "unconfigured" | "failed" | "legacy" }
+  | { status: "recognized"; method: "ai" | "isdoc"; data: RecognitionData; at: number }
+) & { classification?: RecognitionClassification & { at: number } };
+export type Library = EvidenceReferences & { recognition: Record<string, RecognitionView> };
+export type Mutation = { requestId: string; command: Command; pdf?: Upload; supplyId?: string; evidenceId?: string };
 export type DocumentSettings = { series: NumberSeries; layout: "classic" | "modern"; templateId?: string };
 export type DocumentSettingsChange =
   | DocumentSettings
@@ -73,7 +84,128 @@ export interface Api extends AuthApi {
   registration: [Registration, Workspace];
   documents: [DocumentSettingsChange, Workspace];
   book: [undefined, Workspace];
+  evidence: [{ requestId: string; action: EvidenceAction; revision: number }, EvidenceState];
+  intake: [{ requestId: string; upload: Upload }, EvidenceState];
   contacts: [{ id?: string; contact: ContactInput }, Workspace];
   files: [{ source: string | null; upload: Upload }, Workspace];
   commands: [Mutation, Workspace];
 }
+
+export type Actor = {
+  type: "user" | "agent" | "import";
+  id: string;
+  name: string;
+  user: string;
+  authorizedBy?: string;
+};
+export type Phase = "draft" | "review" | "committed" | "discarded" | "stale";
+export type WorkSnapshot = {
+  author: Actor;
+  change: ChangeSet;
+  preview: Preview | null;
+  reason?: string;
+  job?: string;
+  line?: number;
+  fingerprint?: string;
+  automatic?: boolean;
+  immediate?: boolean;
+  task?: string;
+};
+export type WorkHeader = {
+  id: string;
+  title: string;
+  phase: Phase;
+  revision: number;
+  time: number;
+  actor: Actor;
+  count: number;
+  subjectLabel?: string;
+  job?: string;
+};
+export type WorkRevision = WorkHeader & { snapshot: WorkSnapshot };
+export type WorkDetail = {
+  work: WorkRevision;
+  history: WorkHeader[];
+  projection?: { workspace: Workspace; evidence: EvidenceState };
+  issues?: { code: string; pointer: string }[];
+  changed?: boolean;
+  preview?: Preview;
+};
+export type WorkAction =
+  | { type: "start"; id: string; change: ChangeSet; task?: string }
+  | { type: "append"; id: string; revision: number; operation: WorkOperation }
+  | { type: "replace"; id: string; revision: number; change: ChangeSet }
+  | { type: "submit" | "commit" | "discard" | "refresh"; id: string; revision: number; reason?: string };
+export type AgentView = { id: string; name: string; automatic: boolean; active: boolean };
+export type ImportView = {
+  id: string;
+  name: string;
+  phase: string;
+  size: number;
+  loaded: number;
+  processed: number;
+  created: number;
+  duplicates: number;
+  errors: number;
+  problems: string[];
+  time: number;
+};
+
+export type TaskProgress = "open" | "working";
+export type TaskState = TaskProgress | "review" | "closed";
+export type TaskOutcome = "done" | "cancelled";
+export type TaskBucket = "open" | "active" | "closed";
+export type TaskDecision = { id: string; revision: number; accept: boolean };
+export type TaskInput = { requestId: string } & (
+  | { type: "open"; text?: string; sources?: string[]; status?: TaskProgress; users?: string[]; user?: string }
+  | { type: "comment"; id: string; text: string; sources?: string[] }
+  | { type: "attach"; id: string; sources: string[] }
+  | { type: "status"; id: string; revision: number; status: TaskProgress }
+  | { type: "claim" | "release" | "review" | "reopen" | "return" | "delete"; id: string; revision: number }
+  | { type: "close"; id: string; revision: number; outcome?: TaskOutcome; decisions?: TaskDecision[] }
+  | ({ type: "assign"; id: string; revision: number } & (
+      | { users: string[] }
+      | { agent: string }
+      | { user: string | null }
+    ))
+);
+export type TaskEntry = {
+  id: string;
+  actor: Actor;
+  time: number;
+  type: TaskInput["type"] | "change";
+  status?: TaskProgress;
+  outcome?: TaskOutcome;
+  text?: string;
+  sources?: string[];
+  work?: WorkHeader;
+  added?: Actor[];
+  removed?: Actor[];
+  /** Historical entries created before multiple assignees. */
+  assignee?: Actor | null;
+};
+export type TaskSnapshot = {
+  id: string;
+  title: string;
+  author: Actor;
+  revision: number;
+  updated: number;
+  status: TaskState;
+  resumeStatus?: TaskProgress;
+  outcome?: TaskOutcome;
+  deletedAt?: number;
+  sources: string[];
+  assignees?: Actor[];
+  /** Legacy task snapshots, normalized on read. */
+  assignee?: Actor;
+  changes: WorkHeader[];
+};
+export type Task = TaskSnapshot & { number: number };
+export type TaskDetail = { task: Task; entries: TaskEntry[]; canRelease: boolean; canDelete: boolean };
+export type TaskList = {
+  rows: (Task & { comments: number; description: string })[];
+  count: number;
+  counts: Record<TaskBucket, number>;
+  authors: Actor[];
+  assignees: Actor[];
+};

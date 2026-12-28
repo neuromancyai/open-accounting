@@ -125,6 +125,7 @@ test("supplier lines reconcile against the supplied total and incoming number, w
   } as const;
   const purchase = { ...input, lines: [...input.lines] };
   const saved = execute(book, { type: "receive", data: purchase });
+  assert.equal(saved.purchases![0].bankAccount, "123/0100");
   assert.equal(documentRows(saved)[0].amount, "36.30");
   assert.match(documentRows(saved)[0].description, /Doprava/);
   assert.throws(() => receive.run(book, { ...purchase, net: "40" }), { code: "purchase-inconsistent" });

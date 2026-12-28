@@ -94,7 +94,14 @@ export const vat = {
     "0.1.0",
     "Chybí výjimky, zvláštní údaje a další typy dokladů.",
   ),
-  authenticity: section("34", null, "Věrohodnost původu, neporušenost obsahu a čitelnost dokladů"),
+  authenticity: section(
+    "34",
+    null,
+    "Vazba podkladu na plnění a otisk původního souboru",
+    "partial",
+    "0.2.0",
+    "Samotný otisk ani vazba nedokládají původ, čitelnost nebo skutečné poskytnutí plnění.",
+  ),
   vatRetention: section("35", "Obecné ustanovení o uchovávání daňových dokladů", "Uchovávání daňových dokladů"),
   base: section(
     "36",

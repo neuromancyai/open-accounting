@@ -46,6 +46,14 @@ export const accounting = {
     "0.1.0",
     "Chybí časové rozlišení, úpravy a mimořádná období.",
   ),
+  evidenceBasis: section(
+    "6(2)",
+    null,
+    "Oddělení podkladů k posouzení od účetních zápisů",
+    "partial",
+    "0.2.0",
+    "Přijetí ani kontrola podkladu nevytváří zápis. Úplnou průkaznost záznamů neposuzujeme.",
+  ),
   quality: section("8", null, "Úplnost, průkaznost a dohledatelnost účetních záznamů"),
   document: section(
     "11",
@@ -86,7 +94,14 @@ export const accounting = {
   stocktake: section("29", null, "Inventarizace majetku a závazků"),
   retention: section("31", null, "Lhůty pro úschovu účetních záznamů"),
   signatures: section("33a(4)", "Průkaznost účetního záznamu", "Identifikace odpovědných osob"),
-  corrections: section("35", "Opravy a ostatní ustanovení o účetních záznamech", "Dohledatelná historie oprav"),
+  corrections: section(
+    "35",
+    "Opravy a ostatní ustanovení o účetních záznamech",
+    "Historie změn včetně odpovědné osoby, času a původního stavu",
+    "partial",
+    "0.2.0",
+    "Evidence revizí nenahrazuje opravné účetní záznamy ani podpisy.",
+  ),
 } as const;
 
 /** Evaluates the minimum duration only. Other obligations can still prevent an exit. */

@@ -1,10 +1,20 @@
 import { styled } from "@mui/material/styles";
 import { border, theme } from "./theme.js";
+
+export const editorColumn = { width: "100%", maxWidth: 960, margin: "0 auto" };
+export const editorActions = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  flexWrap: "wrap",
+  gap: 10,
+} as const;
+
 export const Editor = styled("div")({
   flex: 1,
   overflowY: "auto",
   padding: "24px 30px 56px",
-  "& form": { width: "100%", maxWidth: 960, margin: "0 auto" },
+  "& form": editorColumn,
   "& fieldset.section": {
     padding: "22px 26px 26px",
     margin: 0,
@@ -14,14 +24,14 @@ export const Editor = styled("div")({
     display: "grid",
     gap: 16,
   },
-  "& .actions, & .heading, & .attachment, & .line-title": {
+  "& .heading, & .attachment, & .line-title": {
     display: "flex",
     alignItems: "center",
     gap: 10,
     flexWrap: "wrap",
   },
   "& .heading": { marginBottom: 18 },
-  "& .actions": { padding: "20px 26px", justifyContent: "flex-end" },
+  "& .actions": { ...editorActions, padding: "20px 26px" },
   "& h1,& h2": { margin: 0, fontWeight: 650, marginRight: "auto", letterSpacing: -0.35 },
   "& h1": { fontSize: 24 },
   "& h2": { fontSize: 16 },

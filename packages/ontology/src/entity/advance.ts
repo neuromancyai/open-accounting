@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Party } from "./party.js";
 import { Company } from "./subject.js";
+import { DocumentBankAccount } from "./invoice.js";
 import { requiredText, Amount, ProfileDay, DateOnly } from "./primitive.js";
 
 const Request = z.object({
@@ -10,7 +11,7 @@ const Request = z.object({
   dueOn: DateOnly,
   description: requiredText(300),
   amount: Amount,
-  bankAccount: requiredText(64).optional(),
+  bankAccount: DocumentBankAccount.optional(),
   variableSymbol: z.string().regex(/^\d{0,10}$/, "invalid-variable-symbol"),
 });
 export const AdvanceRequest = z.discriminatedUnion("direction", [

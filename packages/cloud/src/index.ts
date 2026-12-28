@@ -1,3 +1,18 @@
+import { editTask, readTask, taskMembers } from "./tasks.js";
+import { listTasks } from "./taskList.js";
+import { library } from "./library.js";
+import { retryRecognition } from "./recognition.js";
+import { jobs, original, queue } from "./imports.js";
+import {
+  getWork,
+  listWork,
+  changeWork,
+  agents,
+  configureAgent,
+  agentWork,
+  identifyAgent,
+  readAgentWork,
+} from "./work.js";
 import { Elysia, t } from "elysia";
 import { node } from "@elysiajs/node";
 import { readFile } from "node:fs/promises";
@@ -6,6 +21,11 @@ import { UniqueConstraintViolationException } from "@mikro-orm/core";
 import { z } from "zod";
 import {
   saveContact,
+  simulate,
+  processEvidence,
+  RecognitionClassification,
+  RecognitionData,
+  registerEvent,
   recordDocument,
   receive,
   issue,
@@ -22,6 +42,8 @@ import {
 import {
   apply,
   putContact,
+  evidence,
+  changeEvidence,
   attach,
   fetchFile,
   previewTemplate,
@@ -76,6 +98,11 @@ const signInOptionsSchema = t.Object({
 });
 // JSON Schema describes the wire data. Cross-field rules run in the ontology.
 const entities = {
+  ChangeSet: z.toJSONSchema(simulate.schema),
+  EvidenceAction: z.toJSONSchema(processEvidence.schema),
+  RecognitionClassification: z.toJSONSchema(RecognitionClassification),
+  RecognitionData: z.toJSONSchema(RecognitionData),
+  BusinessEvent: z.toJSONSchema(registerEvent.schema),
   ContactInput: z.toJSONSchema(saveContact.schema),
   SupportingInput: z.toJSONSchema(recordDocument.schema),
   AdvanceRequest: z.toJSONSchema(recordAdvance.schema),
@@ -152,7 +179,9 @@ export function createApp({ db, origin, send, lookup, search }: Config) {
       const from = request.headers.get("origin");
       check(host === url.host && (!from || from === origin), 403, "invalid-origin");
       if (request.method === "POST") {
-        const upload = /^\/api\/companies\/[^/]+\/(files|commands-with-pdf)$/.test(new URL(request.url).pathname);
+        const upload = /^\/api\/companies\/[^/]+\/(files|intake|commands-with-pdf|imports)$/.test(
+          new URL(request.url).pathname,
+        );
         check(
           request.headers.get("x-accounting") === "1" &&
             request.headers.get("content-type")?.split(";")[0] === "application/json",
@@ -296,6 +325,90 @@ export function createApp({ db, origin, send, lookup, search }: Config) {
     )
     .post("/api/companies/:id/declaration", async ({ em, actor, params, body }) =>
       declare(em, await actor(), params.id, body),
+    )
+    .get("/api/companies/:id/task-members", async ({ em, actor, params }) => taskMembers(em, await actor(), params.id))
+    .get("/api/companies/:id/tasks", async ({ em, actor, params, query }) =>
+      listTasks(em, await actor(), params.id, query),
+    )
+    .get("/api/companies/:id/tasks/:task", async ({ em, actor, params }) =>
+      readTask(em, await actor(), params.id, params.task),
+    )
+    .post("/api/companies/:id/tasks", async ({ em, actor, params, body }) => {
+      const result = await editTask(em, await actor(), params.id, body);
+      if (result.task.status === "closed" && result.task.outcome === "done") stats.invalidate();
+      return result;
+    })
+    .get("/api/companies/:id/agent/tasks", async ({ em, params, request, query }) => {
+      const { account } = await identifyAgent(em, params.id, request.headers.get("authorization"));
+      return listTasks(em, account, params.id, query);
+    })
+    .get("/api/companies/:id/agent/tasks/:task", async ({ em, params, request }) => {
+      const { account, agent } = await identifyAgent(em, params.id, request.headers.get("authorization"));
+      return readTask(em, account, params.id, params.task, agent.id);
+    })
+    .post("/api/companies/:id/agent/tasks", async ({ em, params, body, request }) => {
+      const { account, agent } = await identifyAgent(em, params.id, request.headers.get("authorization"));
+      return editTask(em, account, params.id, body, agent.id);
+    })
+    .get("/api/companies/:id/imports", async ({ em, actor, params }) => jobs(em, await actor(), params.id))
+    .post("/api/companies/:id/imports", async ({ em, actor, params, body }) =>
+      queue(em, await actor(), params.id, body),
+    )
+    .get("/api/companies/:id/imports/:job/source", async ({ em, actor, params }) =>
+      original(em, await actor(), params.id, params.job, db),
+    )
+    .get("/api/companies/:id/work", async ({ em, actor, params, query }) =>
+      listWork(em, await actor(), params.id, query),
+    )
+    .get("/api/companies/:id/work/:work", async ({ em, actor, params, query }) =>
+      getWork(em, await actor(), params.id, params.work, query.revision),
+    )
+    .post("/api/companies/:id/work", async ({ em, actor, params, body }) => {
+      const result = await changeWork(em, await actor(), params.id, body);
+      if (result.work.phase === "committed") stats.invalidate();
+      return result;
+    })
+    .get("/api/companies/:id/agents", async ({ em, actor, params }) => agents(em, await actor(), params.id))
+    .post("/api/companies/:id/agents", async ({ em, actor, params, body }) =>
+      configureAgent(em, await actor(), params.id, body),
+    )
+    .get("/api/companies/:id/agent/inbox", async ({ em, request, params }) => {
+      const { account } = await identifyAgent(em, params.id, request.headers.get("authorization"));
+      return evidence(em, account, params.id);
+    })
+    .get("/api/companies/:id/agent/files/:file", async ({ em, request, params }) => {
+      const { account } = await identifyAgent(em, params.id, request.headers.get("authorization"));
+      const file = await fetchFile(em, account, params.id, params.file);
+      check(file.source === "intake", 404, "not-found");
+      return new Response(new Uint8Array(file.contents), {
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-security-policy": "sandbox; default-src 'none'",
+          "content-disposition": "attachment",
+        },
+      });
+    })
+    .get("/api/companies/:id/agent/work/:work", async ({ em, params, request }) =>
+      readAgentWork(em, params.id, request.headers.get("authorization"), params.work),
+    )
+    .post("/api/companies/:id/agent", async ({ em, body, params, request }) => {
+      limit("agent:" + params.id, 180, minute);
+      const result = await agentWork(em, params.id, request.headers.get("authorization"), body);
+      if ("phase" in result && result.phase === "committed") stats.invalidate();
+      return result;
+    })
+    .get("/api/companies/:id/library", async ({ em, actor, params }) => library(em, await actor(), params.id))
+    .post("/api/companies/:id/library/:file/recognize", async ({ em, actor, params }) => {
+      const user = await actor();
+      limit("recognize:" + user.id, 60, minute);
+      return retryRecognition(em, user, params.id, params.file);
+    })
+    .get("/api/companies/:id/evidence", async ({ em, actor, params }) => evidence(em, await actor(), params.id))
+    .post("/api/companies/:id/evidence", async ({ em, actor, params, body }) =>
+      changeEvidence(em, await actor(), params.id, body),
+    )
+    .post("/api/companies/:id/intake", async ({ em, actor, params, body }) =>
+      changeEvidence(em, await actor(), params.id, body, true),
     )
     .post("/api/companies/:id/contacts", async ({ em, actor, params, body }) =>
       putContact(em, await actor(), params.id, body),

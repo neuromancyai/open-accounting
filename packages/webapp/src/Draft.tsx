@@ -1,3 +1,4 @@
+import { useWork } from "./WorkSession.js";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Dialog, DialogTitle, DialogActions } from "@mui/material";
 import { useBlocker, useNavigate } from "react-router";
@@ -12,7 +13,9 @@ export function useDraft(
   read: (form: FormData) => Command,
   destination: (workspace: Workspace, command: Command) => string,
   file?: File,
+  source?: { supplyId: string } | { evidenceId: string },
 ) {
+  const session = useWork();
   const [send] = api.useCommandMutation({ selectFromResult: () => ({}) });
   const [busy, work] = useState(false);
   const [error, report] = useState("");
@@ -42,18 +45,29 @@ export function useDraft(
     report("");
     try {
       const command = read(new FormData(e.currentTarget));
-      const key = JSON.stringify(command);
+      const key = JSON.stringify({ command, ...source });
       if (retry.current?.key !== key || retry.current.file !== file)
         retry.current = { key, file, id: crypto.randomUUID() };
-      const ws = await send({
-        scope,
-        data: { command, requestId: retry.current.id, pdf: file ? await toUpload(file) : undefined },
-      }).unwrap();
+      if (session.id && file) throw { error: "work-file" };
+      const ws = session.id
+        ? (await session.stage({ ...command, ...source }, retry.current.id)).workspace
+        : await send({
+            scope,
+            data: { command, ...source, requestId: retry.current.id, pdf: file ? await toUpload(file) : undefined },
+          }).unwrap();
       const target = destination(ws, command);
       completed.current = true;
-      dispatch(api.util.upsertQueryEntries([{ endpointName: "workspace", arg: scope, value: ws }]));
+      if (!session.id) dispatch(api.util.upsertQueryEntries([{ endpointName: "workspace", arg: scope, value: ws }]));
       void navigate(target, { replace: true });
-      dispatch(actions.notify(command.type === "settle" ? "Úhrada byla uložena." : "Doklad byl uložen."));
+      dispatch(
+        actions.notify(
+          session.id
+            ? "Změna je součástí návrhu"
+            : command.type === "settle"
+              ? "Úhrada byla uložena."
+              : "Doklad byl uložen.",
+        ),
+      );
     } catch (e) {
       if (e && typeof e === "object" && "status" in e && (e.status === 401 || e.status === 403))
         dispatch(api.util.invalidateTags(["Session", "Workspace"]));
