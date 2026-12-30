@@ -14,6 +14,7 @@ export function useDraft(
   destination: (workspace: Workspace, command: Command) => string,
   file?: File,
   source?: { supplyId: string } | { evidenceId: string },
+  previewBeforeIssue = false,
 ) {
   const session = useWork();
   const [send] = api.useCommandMutation({ selectFromResult: () => ({}) });
@@ -38,13 +39,13 @@ export function useDraft(
     setDirty(true);
     report("");
   };
-  const submit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (busy || completed.current) return;
+  const sending = useRef(false);
+  const commit = async (command: Command) => {
+    if (sending.current || completed.current) return;
+    sending.current = true;
     work(true);
     report("");
     try {
-      const command = read(new FormData(e.currentTarget));
       const key = JSON.stringify({ command, ...source });
       if (retry.current?.key !== key || retry.current.file !== file)
         retry.current = { key, file, id: crypto.randomUUID() };
@@ -65,7 +66,9 @@ export function useDraft(
             ? "Změna je součástí návrhu"
             : command.type === "settle"
               ? "Úhrada byla uložena."
-              : "Doklad byl uložen.",
+              : command.type === "document" && command.data.kind !== "final"
+                ? "Doklad byl uložen."
+                : command.type === "issue" ? "Faktura byla vystavena." : "Faktura byla uložena.",
         ),
       );
     } catch (e) {
@@ -73,21 +76,31 @@ export function useDraft(
         dispatch(api.util.invalidateTags(["Session", "Workspace"]));
       report(errorText(e));
     } finally {
+      sending.current = false;
       work(false);
+    }
+  };
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (previewBeforeIssue) return;
+    try {
+      return commit(read(new FormData(e.currentTarget)));
+    } catch (e) {
+      report(errorText(e));
     }
   };
   const resume = () => blocker.reset?.();
   const prompt = (
     <Dialog open={blocker.state === "blocked"} onClose={resume}>
-      <DialogTitle>Uložit změny?</DialogTitle>
+      <DialogTitle>{previewBeforeIssue ? "Zahodit rozpracovanou fakturu?" : "Uložit změny?"}</DialogTitle>
       <DialogActions>
         <Button data-action="continue" onClick={resume}>
-          Pokračovat
+          Pokračovat v úpravách
         </Button>
         <Button data-action="discard" color="error" disabled={busy} onClick={() => blocker.proceed?.()}>
           Zahodit
         </Button>
-        <Button
+        {!previewBeforeIssue && <Button
           data-action="save-draft"
           variant="contained"
           disabled={busy}
@@ -97,9 +110,9 @@ export function useDraft(
           }}
         >
           Uložit
-        </Button>
+        </Button>}
       </DialogActions>
     </Dialog>
   );
-  return { busy, error, form, submit, prompt, edit };
+  return { busy, error, form, submit, prompt, edit, commit, report };
 }

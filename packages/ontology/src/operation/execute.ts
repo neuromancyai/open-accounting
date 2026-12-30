@@ -10,6 +10,7 @@ import { recordAdvance } from "./advance.js";
 import type { AdvanceRequest } from "../entity/advance.js";
 import type { SupportingInput } from "../entity/document.js";
 import { recordDocument } from "./document.js";
+import { issuedRecords } from "./numbering.js";
 export type Command =
   | { type: "document"; data: SupportingInput }
   | { type: "advance"; data: AdvanceRequest }
@@ -17,13 +18,38 @@ export type Command =
   | { type: "issue"; data: Sale }
   | { type: "settle"; data: Receipt };
 export function execute(book: Book, command: Command): Book {
-  if (command?.type === "document")
-    return { ...book, supporting: [...(book.supporting ?? []), recordDocument.run(book, command.data)] };
-  if (command?.type === "advance")
-    return { ...book, advances: [...(book.advances ?? []), recordAdvance.run(book, command.data)] };
+  function appendIssued(id: string) {
+    const order = book.issuedRecordOrder ?? issuedRecords(book).map((record) => record.id);
+    return { issuedRecordOrder: [...order, id] };
+  }
+  if (command?.type === "document") {
+    const document = recordDocument.run(book, command.data);
+    return {
+      ...book,
+      supporting: [...(book.supporting ?? []), document],
+      ...(document.direction === "issued" && appendIssued(document.id)),
+    };
+  }
+  if (command?.type === "advance") {
+    const advance = recordAdvance.run(book, command.data);
+    return {
+      ...book,
+      advances: [...(book.advances ?? []), advance],
+      ...(advance.direction === "issued" && appendIssued(advance.id)),
+    };
+  }
   if (command?.type === "receive")
     return { ...book, purchases: [...(book.purchases ?? []), receive.run(book, command.data)] };
-  if (command?.type === "issue") return { ...book, invoices: [...book.invoices, issue.run(book, command.data)] };
+  if (command?.type === "issue") {
+    const invoice = issue.run(book, command.data);
+    const mixed = book.issuedRecordOrder || book.supporting?.some((d) => d.direction === "issued")
+      || book.advances?.some((d) => d.direction === "issued");
+    return {
+      ...book,
+      invoices: [...book.invoices, invoice],
+      ...(mixed && appendIssued(invoice.id)),
+    };
+  }
   requireFact(command?.type === "settle", "unknown-command");
   return { ...book, receipts: [...book.receipts, settle.run(book, command.data)] };
 }

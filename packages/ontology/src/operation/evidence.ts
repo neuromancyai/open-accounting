@@ -1,9 +1,12 @@
 import { minor } from "../entity/money.js";
+import type { Direction } from "../entity/document.js";
 import type { Invoice, ReceivedInvoice } from "../entity/invoice.js";
+import type { Party } from "../entity/party.js";
+import { Dic, Ico } from "../entity/primitive.js";
 import { z } from "zod";
 import { parseContract, requireFact } from "../diagnostics.js";
 import { law } from "../statutes/index.js";
-import { recognitionObservation, type RecognitionData } from "../entity/recognition.js";
+import { recognitionObservation } from "../entity/recognition.js";
 import {
   Artifact,
   BusinessEvent,
@@ -12,7 +15,7 @@ import {
   type Activity,
   type EvidenceState,
   type EvidenceKind,
-  type Observation,
+  Observation,
   type EvidenceEntry,
   type EvidenceDocument,
   type EvidenceTarget,
@@ -141,19 +144,52 @@ export function sameTarget(a: EvidenceTarget, b: EvidenceTarget) {
 }
 export type EvidenceContext = {
   ico: string;
+  dic?: string;
   records: readonly DocumentRow[];
   invoices?: readonly (Invoice | ReceivedInvoice)[];
   /** Immutable machine observations indexed by original file, never by attachment order. */
-  transcriptions?: ReadonlyMap<string, RecognitionData>;
+  transcriptions?: ReadonlyMap<string, Observation>;
+  /** Old archives could be restored. Apply removals after replaying that history. */
+  replay?: boolean;
 };
+
+// Keep the event log intact. A removed upload takes its original file out of every
+// description, while other uploads merely referenced by the removed document survive.
+export function withoutRemovedEvidence(state: EvidenceState): EvidenceState {
+  const removed = new Set(state.documents.filter((doc) => doc.status === "archived").map((doc) => doc.id));
+  if (!removed.size) return state;
+  const files = new Set<string>();
+  for (const { id, action } of state.history) {
+    if (action.type === "upload" && removed.has(id)) files.add(action.file.id);
+  }
+  const result: EvidenceState = {
+    ...state,
+    artifacts: state.artifacts.filter((file) => !files.has(file.id)),
+    documents: state.documents.map((doc) => {
+      if (removed.has(doc.id)) return { id: doc.id, status: "archived", data: doc.data, links: [], files: [] };
+      if (!doc.files.some((id) => files.has(id))) return doc;
+      return { ...doc, files: doc.files.filter((id) => !files.has(id)) };
+    }),
+  };
+  if (state.pendingFiles) {
+    result.pendingFiles = state.pendingFiles.filter((id) => !files.has(id));
+    if (!result.pendingFiles.length) delete result.pendingFiles;
+  }
+  return result;
+}
+
+// Removing a supporting document doesn't undo an invoice already issued for a supply.
+export function invoicedSupply(state: EvidenceState, supply: string) {
+  return state.history.some(({ action }) => action.type === "invoice" && action.supply === supply);
+}
 
 // A late scan cannot change identifiers used to validate an existing relationship.
 // The original transcription remains available separately with all these fields.
 export function evidenceTranscriptions(
   entries: readonly EvidenceEntry[],
-  results: ReadonlyMap<string, { at: number; data: RecognitionData }>,
+  results: ReadonlyMap<string, { at: number; data: Observation }>,
 ) {
-  const defaults = new Map<string, RecognitionData>();
+  const defaults = new Map<string, Observation>();
   const originals = new Map<string, string>();
   for (const { id, action, at } of entries) {
     if (action.type === "upload") {
@@ -180,11 +216,30 @@ export function evidenceTranscriptions(
   return defaults;
 }
 
-function recognizedDefaults(scan: RecognitionData, record?: Observation): Observation {
+function recognizedDefaults(scan: Observation, record?: Observation): Observation {
   const data = recognitionObservation(scan);
   return record ? { ...data, ...record } : data;
 }
 type Correction = Extract<EvidenceAction, { type: "correct" }>;
+
+/** Match decisions before deletions shift row positions. Blank overrides must be explicit. */
+export function unresolvedAfterCorrection(paths: readonly string[], action: Correction): string[] {
+  const changed = new Map(action.lineChanges?.map(({ index, changes }) => [index, changes]));
+  const removed = new Set(action.removedLines);
+  function decided(fields: Record<string, string | undefined> | undefined, key: string) {
+    if (!fields || !Object.hasOwn(fields, key)) return false;
+    const value = fields[key];
+    return (value === "" && key !== "description") || !!value?.trim();
+  }
+  return paths.filter((path) => {
+    const [, field, index, cell] = path.split("/");
+    if (field !== "lines") return !decided(action.changes, field);
+    return !removed.has(Number(index)) && !decided(changed.get(Number(index)), cell);
+  });
+}
+
+const optionalHeaders = Observation.omit({ kind: true, lines: true }).keyof().options;
+const optionalCells = Observation.shape.lines.unwrap().element.omit({ description: true }).keyof().options;
 
 // Empty HTML inputs for unobserved values are not overrides. Clearing an existing value is.
 function changedFields<T extends Record<string, string | undefined>>(before: T, after: T) {
@@ -202,10 +257,14 @@ export function correctObservation(
   values: Observation,
   files: string[],
   sourceIndices?: readonly (number | null)[],
+  explicitEmpty?: ReadonlySet<string>,
 ): Correction | undefined {
   const { lines: original = [], ...before } = doc.data;
-  const { lines, ...after } = values;
+  const blanks = new Set(doc.unresolved?.filter((path) => explicitEmpty?.has(path)));
+  const { lines = blanks.size ? original : undefined, ...after } = values;
   const changes = changedFields(before, after);
+  if (blanks.has("/kind") && after.kind === "unknown") changes.kind = "unknown";
+  for (const key of optionalHeaders) if (!after[key] && blanks.has("/" + key)) changes[key] = "";
   const lineChanges: NonNullable<Correction["lineChanges"]> = [];
   const removedLines: number[] = [];
   const addedLines: NonNullable<Correction["addedLines"]> = [];
@@ -223,6 +282,7 @@ export function correctObservation(
       requireFact(!addedLines.length && Number.isInteger(index) && index >= next && original[index], "document-link", "lines");
       while (next < index) removedLines.push(next++);
       const fields = changedFields(original[index], line);
+      for (const key of optionalCells) if (!line[key] && blanks.has(`/lines/${index}/${key}`)) fields[key] = "";
       if (Object.keys(fields).length) lineChanges.push({ index, changes: fields });
       next = index + 1;
     }
@@ -286,6 +346,40 @@ function requireRecognitionFinished(state: EvidenceState, action: EvidenceEntry[
     "recognition-pending",
   );
 }
+// Compare the same domestic identifiers for both creating and linking a record.
+// Unknown parties leave either direction available. Compare IČO and DIČ separately.
+export function matchesEvidenceDirection(
+  data: Observation,
+  company: Pick<EvidenceContext, "ico" | "dic">,
+  direction: Direction,
+  party?: Party,
+) {
+  const currency = data.currency?.trim().toUpperCase();
+  if (currency && currency !== "CZK" && currency !== "KČ") return false;
+  function matches(own: boolean, ico?: string, vatId?: string) {
+    const expected = own ? company : party;
+    if (
+      ico &&
+      (!Ico.safeParse(ico).success || (ico === company.ico) !== own || (expected?.ico && expected.ico !== ico))
+    )
+      return false;
+    if (!vatId) return true;
+    const dic = Dic.safeParse(vatId);
+    return (
+      dic.success &&
+      (!company.dic || (dic.data === company.dic) === own) &&
+      (!expected?.dic || dic.data === expected.dic)
+    );
+  }
+  const issued = direction === "issued";
+  return (
+    !(issued && (data.kind === "receipt" || data.kind === "other")) &&
+    matches(issued, data.seller, data.sellerVatId) &&
+    matches(issued, data.issuer, data.issuerVatId) &&
+    matches(!issued, data.buyer, data.buyerVatId) &&
+    matches(!issued, data.recipient, data.recipientVatId)
+  );
+}
 export function compatible(data: Observation, target: EvidenceTarget, state: EvidenceState, ctx: EvidenceContext) {
   if (target.type === "activity") {
     const a = state.activities.find((a) => a.id === target.id);
@@ -297,17 +391,16 @@ export function compatible(data: Observation, target: EvidenceTarget, state: Evi
     );
   }
   const row = ctx.records.find((r) => r.id === target.id);
-  if (!row || row.kind !== data.kind) return false;
+  if (!row || row.kind !== data.kind || (data.number && data.number !== (row.document || row.number))) return false;
+  if (!ctx.replay) return matchesEvidenceDirection(data, ctx, row.direction, row.party);
+  // Replay uses the original link rules. A later scan or VAT registration must not invalidate history.
   const issued = row.direction === "issued";
   const own = issued ? data.seller : data.buyer,
     other = issued ? data.buyer : data.seller;
-  return (
-    (!own || own === ctx.ico) &&
-    (!other || ((!row.party.ico || other === row.party.ico) && other !== ctx.ico)) &&
-    (!data.number || data.number === (row.document || row.number))
-  );
+  return (!own || own === ctx.ico) && (!other || ((!row.party.ico || other === row.party.ico) && other !== ctx.ico));
 }
 export function canLink(doc: EvidenceDocument, target: EvidenceTarget, state: EvidenceState, ctx: EvidenceContext) {
+  if (doc.status === "archived" || doc.unresolved?.length) return false;
   if (!compatible(doc.data, target, state, ctx) || doc.links.some((t) => sameTarget(t, target))) return false;
   if (target.type === "record" && (target.id === doc.attachedTo || doc.links.some((t) => t.type === "record")))
     return false;
@@ -320,8 +413,13 @@ export function canLink(doc: EvidenceDocument, target: EvidenceTarget, state: Ev
   return !record || !first || compatible({ ...doc.data, buyer: first.buyer, seller: first.seller }, record, state, ctx);
 }
 function validateLink(doc: EvidenceDocument, target: EvidenceTarget, state: EvidenceState, ctx: EvidenceContext) {
+  requireFact(!doc.unresolved?.length, "recognition-unresolved");
   requireFact(canLink(doc, target, state, ctx), "document-link");
 }
+const linkFields = [
+  "kind", "number", "currency", "seller", "buyer", "issuer", "recipient",
+  "sellerVatId", "buyerVatId", "issuerVatId", "recipientVatId",
+] as const;
 const Envelope = z.strictObject({
   id: z.uuid(),
   actor: z.string().min(1),
@@ -422,8 +520,10 @@ export const processEvidence = {
         requireFact(
           source &&
             invoice &&
+            !invoicedSupply(state, source.id) &&
             !state.documents.some(
               (d) =>
+                d.status !== "archived" &&
                 d.data.kind === "invoice" &&
                 d.links.some((t) => t.type === "activity" && t.id === source.id) &&
                 d.links.some((t) => t.type === "record"),
@@ -471,7 +571,7 @@ export const processEvidence = {
         const source = state.activities.find((s) => s.id === a.activity);
         requireFact(source && source.kind === (a.format === "delivery-note" ? "delivery" : "order"), "document-link");
         requireFact(
-          !state.documents.some((d) => d.generatedFrom === source.id && d.data.kind === a.format),
+          !state.documents.some((d) => d.status !== "archived" && d.generatedFrom === source.id && d.data.kind === a.format),
           "duplicate-document",
         );
         return add(
@@ -485,29 +585,45 @@ export const processEvidence = {
       a.type === "decide" ? state.proposals.find((p) => p.id === a.proposal && p.status === "pending") : undefined;
     const doc = state.documents.find((d) => d.id === (a.type === "decide" ? proposal?.document : a.document));
     requireFact(doc, "document-link");
-    function update(patch: Partial<EvidenceDocument>, invalidate = true): EvidenceState {
+    function update(updated: EvidenceDocument, invalidate = true): EvidenceState {
       return {
         ...next,
-        documents: state.documents.map((d) => (d === doc ? { ...d, ...patch } : d)),
+        documents: state.documents.map((d) => (d === doc ? updated : d)),
         proposals: state.proposals.map((p) => {
           if (p === proposal && a.type === "decide") return { ...p, status: a.accept ? "accepted" : "rejected" };
-          if (invalidate && p.document === doc!.id && p.status === "pending") return { ...p, status: "superseded" };
+          if (invalidate && p.document === updated.id && p.status === "pending") return { ...p, status: "superseded" };
           return p;
         }),
       };
     }
-    if (a.type === "review") return update({ status: a.status }, a.status === "archived");
+    if (a.type === "review") {
+      requireFact(ctx.replay || doc.status !== "archived", "document-link");
+      requireFact(a.status !== "reviewed" || !doc.unresolved?.length, "recognition-unresolved");
+      const reviewed = update({ ...doc, status: a.status }, a.status === "archived");
+      return a.status === "archived" && !ctx.replay ? withoutRemovedEvidence(reviewed) : reviewed;
+    }
     requireFact(doc.status !== "archived", "document-link");
     if (a.type === "revise" || a.type === "correct") {
       checkFiles(state, a.files);
       requireFact(!doc.generatedFrom && (!doc.attachedFile || a.files.includes(doc.attachedFile)), "document-link");
+      if (doc.unresolved?.length)
+        requireFact(
+          a.type === "correct" && !unresolvedAfterCorrection(doc.unresolved, a).length,
+          "recognition-unresolved",
+        );
       const data = a.type === "revise" ? a.data : correctedObservation(doc.data, a);
-      const revised = { ...doc, data, links: [] as EvidenceTarget[] };
+      // The aligned transcription can contain blank descriptions and up to twice the final line limit.
+      if (doc.unresolved?.length) parseContract(Observation, data, "cz.evidence.review");
+      const revised: EvidenceDocument = { ...doc, data, files: a.files, status: "pending", links: [] };
+      delete revised.unresolved;
+      // Editing an unrelated field must remain possible for documents linked under older rules.
+      if (doc.links.length && linkFields.every((key) => data[key] === doc.data[key]))
+        return update({ ...revised, links: doc.links });
       for (const target of doc.links) {
         validateLink(revised, target, state, ctx);
         revised.links.push(target);
       }
-      return update({ data, files: a.files, status: "pending" });
+      return update(revised);
     }
     if (a.type === "unlink") {
       requireFact(
@@ -516,9 +632,9 @@ export const processEvidence = {
           !(a.target.type === "activity" && doc.generatedFrom === a.target.id),
         "document-link",
       );
-      return update({ links: doc.links.filter((t) => !sameTarget(t, a.target)), status: "pending" });
+      return update({ ...doc, links: doc.links.filter((t) => !sameTarget(t, a.target)), status: "pending" });
     }
-    if (a.type === "decide" && !a.accept) return update({}, false);
+    if (a.type === "decide" && !a.accept) return update(doc, false);
     const target = a.type === "decide" ? proposal!.target : a.target;
     validateLink(doc, target, state, ctx);
     if (a.type === "propose") {
@@ -531,6 +647,6 @@ export const processEvidence = {
         proposals: [...state.proposals, { id, document: doc.id, target, reason: a.reason, status: "pending" }],
       };
     }
-    return update({ links: [...doc.links, target] });
+    return update({ ...doc, links: [...doc.links, target] });
   },
 } as const;

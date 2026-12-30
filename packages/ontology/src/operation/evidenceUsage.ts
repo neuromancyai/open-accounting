@@ -20,8 +20,9 @@ export type EvidenceUsage = {
 export function evidenceUsage(state: EvidenceState, references: EvidenceReferences) {
   const byFile = new Map<string, Set<string>>();
   const attachments = new Map<string, string>();
-  const byId = new Map(state.documents.map((doc) => [doc.id, doc]));
-  for (const doc of state.documents) {
+  const active = state.documents.filter((doc) => doc.status !== "archived");
+  const byId = new Map(active.map((doc) => [doc.id, doc]));
+  for (const doc of active) {
     if (doc.attachedFile && doc.attachedTo) attachments.set(doc.attachedFile, doc.attachedTo);
     if (!doc.links.length && !references.tasks[doc.id]?.length && !references.changes?.[doc.id]?.length) continue;
     for (const file of doc.files) {
@@ -31,7 +32,7 @@ export function evidenceUsage(state: EvidenceState, references: EvidenceReferenc
     }
   }
   const result = new Map<string, EvidenceUsage>();
-  for (const doc of state.documents) {
+  for (const doc of active) {
     const sources = new Set([doc.id]);
     const imports = new Set<string>();
     const links = new Map<string, EvidenceTarget>();

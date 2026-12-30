@@ -17,6 +17,9 @@
       "path": "../ontology"
     },
     {
+      "path": "../render"
+    },
+    {
       "path": "../cloud"
     }
   ]

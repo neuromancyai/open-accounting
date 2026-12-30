@@ -44,7 +44,7 @@ test("a confirmed business must match the registry, including any public DIČ", 
   assert.deepEqual(identityErrors(fields, { ...fields, kind: "unsupported" }), { ico: "unsupported-subject" });
   const company = {
     ...fields,
-    periods: [{ from: "2026-01-01", vatStatus: "non-payer", regime: "undecided" }] as const,
+    periods: [{ from: null, vatStatus: "non-payer", regime: "undecided" }] as const,
     registry: "user-submitted text",
   };
   const result = await confirmedCompany(company, async () => fields, "");

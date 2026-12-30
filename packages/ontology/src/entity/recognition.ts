@@ -30,7 +30,7 @@ export type RecognitionData = z.infer<typeof RecognitionData>;
 
 // Older transcriptions sometimes put country-prefixed VAT IDs into IČO fields.
 // This only separates observations. Never infer a registration number from a VAT ID.
-export function recognitionObservation(data: RecognitionData): Observation {
+export function recognitionObservation(data: Observation): Observation {
   const result: Observation = { ...data };
   if (data.lines) result.lines = data.lines.map((line) => ({ ...line }));
   for (const role of ["seller", "buyer", "issuer", "recipient"] as const) {

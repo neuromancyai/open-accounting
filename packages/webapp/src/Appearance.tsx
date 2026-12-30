@@ -1,21 +1,23 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useOutletContext } from "react-router";
-import { Alert, Button, IconButton, Paper, Radio, RadioGroup, TextField } from "@mui/material";
+import { Alert, Button, IconButton, Link, Paper, Radio, RadioGroup, TextField } from "@mui/material";
+import Download from "@mui/icons-material/FileDownloadOutlined";
+import GitHub from "@mui/icons-material/GitHub";
 import Edit from "@mui/icons-material/EditOutlined";
 import Done from "@mui/icons-material/Done";
 import Add from "@mui/icons-material/Add";
 import Remove from "@mui/icons-material/DeleteOutline";
 import { useForm, useWatch, useFieldArray, type UseFormReturn, type Control } from "react-hook-form";
-import type { InvoiceExample } from "@open-accounting/cloud";
+import { exampleInvoice, examples, sampleData, type SampleData, type ExampleId } from "@open-accounting/cloud/invoiceExamples";
+import { outstanding } from "@open-accounting/ontology";
 import type { Context } from "./Workspace.js";
 import { api, actions, useAppDispatch } from "./state.js";
-import { InvoiceSheet, type InvoiceLayout } from "./InvoicePreview.js";
-import { Files, TemplatePreview } from "./DocumentFiles.js";
+import { builtinThemes, isBuiltin as builtin } from "@open-accounting/render/themes";
+import { Files, TemplatePreview, templateUrl } from "./DocumentFiles.js";
+import { PageHeading, PageTitle } from "./layout.js";
 import { LoaderButton } from "./LoaderButton.js";
 import { errorText } from "./messages.js";
 import { Studio, Miniature } from "./Appearance.styles.js";
-import { exampleInvoice, examples, sampleData, type SampleData, type ExampleId } from "./invoiceExamples.js";
-const builtin = (key: string): key is InvoiceLayout => key === "classic" || key === "modern";
 const select = { select: { native: true }, inputLabel: { shrink: true } };
 const Gallery = memo(function Gallery({ choice, choose }: { choice: string; choose: (id: string) => void }) {
   const {
@@ -26,10 +28,10 @@ const Gallery = memo(function Gallery({ choice, choose }: { choice: string; choo
   const dispatch = useAppDispatch();
   const current = documents.templateId ?? documents.layout;
   const options = [
-    { id: "classic", name: "Klasická" },
-    { id: "modern", name: "Moderní" },
-    ...files.filter((f) => f.source === null),
+    ...builtinThemes.map(({ id, name }) => ({ id, name, filename: name + ".zip" })),
+    ...files.filter(f => f.source === null).map(f => ({ id: f.id, name: f.templateName ?? f.name, filename: f.name })),
   ];
+  const selected = options.find(option => option.id === choice);
   function pick(id: string) {
     reset();
     choose(id);
@@ -43,10 +45,10 @@ const Gallery = memo(function Gallery({ choice, choose }: { choice: string; choo
   }
   return (
     <Paper variant="outlined" className="gallery">
-      <h2>Šablony faktur</h2>
+      <div className="bar"><h2>Výběr šablony</h2></div>
       <RadioGroup
         className="options"
-        aria-label="Šablony faktur"
+        aria-label="Šablony dokumentů"
         name="theme"
         value={choice}
         onChange={(_, key) => pick(key)}
@@ -83,9 +85,30 @@ const Gallery = memo(function Gallery({ choice, choose }: { choice: string; choo
         {choice === current ? "Výchozí šablona" : "Nastavit jako výchozí"}
       </LoaderButton>
       {error && <Alert severity="error">{errorText(error)}</Alert>}
+      {selected && (
+        <Button
+          component="a"
+          className="download"
+          startIcon={<Download />}
+          href={templateUrl(scope, selected.id, "download.zip")}
+          download={selected.filename}
+          title={selected.name}
+        >
+          Stáhnout šablonu
+        </Button>
+      )}
       <div className="upload">
-        <Files source={null} selected={choice} onUploaded={pick} />
-        <small>ZIP do 2 MB · index.hbs v kořeni, CSS a obrázky PNG, JPG nebo WebP</small>
+        <Files source={null} onUploaded={pick} />
+        <p className="format-note">
+          Dokumentace k&nbsp;tvorbě vlastních šablon{" "}
+          <Link
+            href="https://github.com/neuromancyai/open-accounting/tree/main/packages/render"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            na GitHubu <GitHub fontSize="inherit" />
+          </Link>
+        </p>
       </div>
     </Paper>
   );
@@ -153,20 +176,6 @@ function ExampleEditor({ form }: { form: UseFormReturn<SampleData> }) {
     </div>
   );
 }
-const SampleFrame = memo(TemplatePreview);
-function CustomSample({ choice, example }: { choice: string; example: InvoiceExample }) {
-  const [settled, set] = useState(example);
-  useEffect(() => {
-    if (example === settled) return;
-    const timer = setTimeout(() => set(example), 400);
-    return () => clearTimeout(timer);
-  }, [example, settled]);
-  return (
-    <div aria-busy={example !== settled}>
-      <SampleFrame key={choice} previewOnly id={choice} invoice={settled} />
-    </div>
-  );
-}
 function SamplePreview({ choice, control }: { choice: string; control: Control<SampleData> }) {
   const values = useWatch({ control });
   const result = useMemo(() => {
@@ -177,22 +186,19 @@ function SamplePreview({ choice, control }: { choice: string; control: Control<S
     }
   }, [values]);
   if ("message" in result) return <Alert severity="warning">{result.message}</Alert>;
-  return builtin(choice) ? (
-    <InvoiceSheet layout={choice} invoice={result.invoice} />
-  ) : (
-    <CustomSample choice={choice} example={result.example} />
-  );
+  return <TemplatePreview key={choice} template={choice} invoice={result} debounce />;
 }
 
 function Canvas({ choice }: { choice: string }) {
   const {
-    workspace: { book },
+    workspace: { book, documents },
   } = useOutletContext<Context>();
   const [preset, setPreset] = useState<ExampleId>("standard");
   const [savedId, setSavedId] = useState("");
   const [editing, edit] = useState(false);
   const form = useForm<SampleData>({ defaultValues: sampleData("standard") });
-  const invoice = savedId ? book.invoices.find((i) => i.id === savedId) : undefined;
+  const canPreviewSaved = builtin(choice) || documents.templateId === choice;
+  const invoice = savedId && canPreviewSaved ? book.invoices.find((i) => i.id === savedId) : undefined;
   const change = (key: string) => {
     if (Object.hasOwn(examples, key)) {
       const sample = key as ExampleId;
@@ -225,7 +231,7 @@ function Canvas({ choice }: { choice: string }) {
               </option>
             ))}
           </optgroup>
-          {!!book.invoices.length && (
+          {canPreviewSaved && !!book.invoices.length && (
             <optgroup label="Vydané faktury">
               {book.invoices.map((i) => (
                 <option key={i.id} value={i.id}>
@@ -249,13 +255,9 @@ function Canvas({ choice }: { choice: string }) {
         )}
       </div>
       {editing && !invoice && <ExampleEditor form={form} />}
-      <div className={"paper" + (builtin(choice) ? "" : " uploaded")} data-preview-content>
+      <div className="paper" data-preview-content>
         {invoice ? (
-          builtin(choice) ? (
-            <InvoiceSheet layout={choice} invoice={invoice} />
-          ) : (
-            <TemplatePreview id={choice} invoice={invoice.id} previewOnly />
-          )
+          <TemplatePreview key={choice} template={choice} invoice={invoice} remaining={outstanding(book, invoice)} />
         ) : (
           <SamplePreview control={form.control} choice={choice} />
         )}
@@ -271,9 +273,10 @@ export function Appearance() {
   const active = choice ?? documents.templateId ?? documents.layout;
   return (
     <Studio>
+      <PageHeading><PageTitle>Šablony dokumentů</PageTitle></PageHeading>
       <div className="columns">
-        <Gallery choice={active} choose={choose} />
         <Canvas choice={active} />
+        <Gallery choice={active} choose={choose} />
       </div>
     </Studio>
   );

@@ -1,18 +1,21 @@
+import type { InvoiceLayout } from "@open-accounting/render/themes";
+import type { RecognitionResult } from "@open-accounting/intelligence";
 import type { ChangeSet, Preview, WorkOperation } from "@open-accounting/ontology";
 import type {
   Book,
   EvidenceState,
   EvidenceAction,
   EvidenceReferences,
-  RecognitionClassification,
   RecognitionData,
   Contact,
   ContactInput,
+  EconomicSubject,
+  RegisteredBankAccount,
+  NumberedKind,
+  NumberRule,
   NumberSeries,
   Command,
   Company,
-  Sale,
-  NewCompany,
   Declaration,
   Registration,
   VatHistoryChange,
@@ -26,6 +29,7 @@ import type {
   RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 
+export type { RecognitionDifference } from "@open-accounting/intelligence";
 export type Role = "owner" | "accountant" | "reader";
 export type Context = { id: string; name: string; role: Role; kind: SubjectKind; ico: string; year: string };
 import type { UserProfile, Onboarding } from "./onboarding.js";
@@ -34,20 +38,27 @@ export type Session = { username: string; profile: UserProfile | null; companies
 export type PublicStats = { year: number; users: number; invoices: number; totalCzk: string };
 export type RegistrySearch = { name: string; start: number };
 export type Upload = { name: string; base64: string };
-export type FileInfo = { id: string; name: string; size: number; source: string | null };
-export type RecognitionView = (
+export type FileInfo = { id: string; name: string; size: number; source: string | null; attachmentOnly?: boolean; templateName?: string };
+export type RecognitionView =
   | { status: "queued" | "processing" | "unsupported" | "unconfigured" | "failed" | "legacy" }
-  | { status: "recognized"; method: "ai" | "isdoc"; data: RecognitionData; at: number }
-) & { classification?: RecognitionClassification & { at: number } };
+  | { status: "recognized"; method: "ai"; comparison: RecognitionResult; at: number }
+  // Local ISDOC and previously stored single-pass AI transcriptions.
+  | { status: "recognized"; method: "ai" | "isdoc"; data: RecognitionData; at: number; comparison?: never };
 export type Library = EvidenceReferences & { recognition: Record<string, RecognitionView> };
 export type Mutation = { requestId: string; command: Command; pdf?: Upload; supplyId?: string; evidenceId?: string };
-export type DocumentSettings = { series: NumberSeries; layout: "classic" | "modern"; templateId?: string };
+export type DocumentSettings = {
+  series: NumberSeries;
+  layout: InvoiceLayout;
+  templateId?: string;
+  bankAccounts?: RegisteredBankAccount[];
+};
 export type DocumentSettingsChange =
-  | DocumentSettings
-  | Pick<DocumentSettings, "series">
-  | Omit<DocumentSettings, "series">;
-export type InvoiceExample = { issuer: Company; sale: Sale };
+  | Omit<DocumentSettings, "bankAccounts">
+  | { series: NumberSeries; previous?: { id: string; version: number }[] }
+  | Pick<DocumentSettings, "layout" | "templateId">
+  | { bankAccounts: RegisteredBankAccount[] };
 export type Workspace = { book: Book; role: Role; documents: DocumentSettings; contacts: Contact[]; files: FileInfo[] };
+export type RegistryPreview = EconomicSubject;
 export type KeyAction = "backup" | "codes" | "cancel" | "remove";
 export type SignInAction = "sign-in" | KeyAction;
 export type MailPurpose = "sign-up" | "recover";
@@ -78,7 +89,7 @@ export interface Api extends AuthApi {
   onboarding: [Onboarding, Session];
   session: [undefined, Session | null];
   logout: [Record<string, never>, null];
-  companies: [NewCompany, Context];
+  companies: [NonNullable<Onboarding["company"]>, Context];
   declaration: [Declaration, Workspace];
   vat: [VatHistoryChange, Workspace];
   registration: [Registration, Workspace];
@@ -86,7 +97,8 @@ export interface Api extends AuthApi {
   book: [undefined, Workspace];
   evidence: [{ requestId: string; action: EvidenceAction; revision: number }, EvidenceState];
   intake: [{ requestId: string; upload: Upload }, EvidenceState];
-  contacts: [{ id?: string; contact: ContactInput }, Workspace];
+  contacts: [{ id?: string; revision?: number; contact: ContactInput }, Workspace];
+  deleteContact: [{ contactId: string; revision: number }, Workspace];
   files: [{ source: string | null; upload: Upload }, Workspace];
   commands: [Mutation, Workspace];
 }
@@ -98,6 +110,15 @@ export type Actor = {
   user: string;
   authorizedBy?: string;
 };
+export type ContactHistoryEntry =
+  | { type: "initial"; after: Contact }
+  | { type: "change"; actor: Actor; time: number; before: Contact | null; after: Contact }
+  | { type: "comment"; actor: Actor; time: number; text: string };
+type HistoricalSeries = NumberRule & { defaultKinds: NumberedKind[] };
+export type NumberSeriesHistoryEntry =
+  | { type: "initial"; after: HistoricalSeries }
+  | { type: "change"; actor: Actor; time: number; before: HistoricalSeries | null; after: HistoricalSeries }
+  | { type: "removed"; actor: Actor; time: number; before: HistoricalSeries; after: null };
 export type Phase = "draft" | "review" | "committed" | "discarded" | "stale";
 export type WorkSnapshot = {
   author: Actor;
@@ -126,6 +147,7 @@ export type WorkRevision = WorkHeader & { snapshot: WorkSnapshot };
 export type WorkDetail = {
   work: WorkRevision;
   history: WorkHeader[];
+  sourceRemoved?: boolean;
   projection?: { workspace: Workspace; evidence: EvidenceState };
   issues?: { code: string; pointer: string }[];
   changed?: boolean;
@@ -139,6 +161,7 @@ export type WorkAction =
 export type AgentView = { id: string; name: string; automatic: boolean; active: boolean };
 export type ImportView = {
   id: string;
+  sourceRemoved?: boolean;
   name: string;
   phase: string;
   size: number;

@@ -1,5 +1,4 @@
 import { memo, useMemo } from "react";
-import { styled } from "@mui/material/styles";
 import Upload from "@mui/icons-material/CloudUploadOutlined";
 import Edit from "@mui/icons-material/DriveFileRenameOutlineRounded";
 import Status from "@mui/icons-material/SwapHorizRounded";
@@ -12,8 +11,9 @@ import type { Library } from "@open-accounting/cloud";
 import type { DocumentRow, EvidenceDocument, EvidenceEntry, EvidenceState } from "@open-accounting/ontology";
 import { api, type Scope } from "./state.js";
 import { eventNames, labels, targetLabel } from "./EvidenceView.js";
+import { completedScans } from "./EvidenceRecognition.js";
 import { fieldLabels, lineLabels } from "./ObservationFields.js";
-import { Timeline, TimelineItem, TimelineTime } from "./Timeline.js";
+import { Timeline, TimelineItem, TimelineSection, TimelineTime } from "./Timeline.js";
 
 type Action = EvidenceEntry["action"];
 const actions = {
@@ -30,7 +30,7 @@ const actions = {
   generate: ["Vygenerování", Document],
   invoice: ["Faktura z plnění", Document],
 } satisfies Record<Action["type"], [string, typeof Document]>;
-const statuses = { pending: "Obnoveno", reviewed: "Vyřízené", archived: "Odstraněno ze seznamu" };
+const statuses = { pending: "Obnoveno", reviewed: "Přepis zkontrolován", archived: "Podklad odstraněn" };
 
 function details(action: Action, state: EvidenceState, records: DocumentRow[]) {
   switch (action.type) {
@@ -111,24 +111,18 @@ export const EvidenceTimeline = memo(function EvidenceTimeline({
           (action.type === "decide" && proposals.has(action.proposal)),
       )
       .reverse();
-    const scans = doc.files.flatMap((file) => {
-      const result = library?.recognition[file];
-      if (result?.classification) return [{ file, ai: true, ...result.classification }];
-      return result?.status === "recognized"
-        ? [{ file, ai: result.method === "ai", at: result.at, kind: result.data.kind }]
-        : [];
-    });
+    const scans = completedScans(doc, state, library);
     return [...events, ...scans].sort((a, b) => b.at - a.at);
   }, [doc, state, library]);
 
   return (
-    <section className="stack">
-      <h3>Historie</h3>
-      <EvidenceFeed aria-label="Historie podkladu">
+    <TimelineSection>
+      <h2>Události</h2>
+      <Timeline aria-label="Historie podkladu">
         {timeline.map((entry) => {
           const scan = "file" in entry;
           const [label, Icon] = scan
-            ? [labels[entry.kind], entry.ai ? Sparkles : Document]
+            ? [labels[entry.data.kind ?? "unknown"], entry.ai ? Sparkles : Document]
             : actions[entry.action.type];
           const author = scan
             ? entry.ai
@@ -146,38 +140,13 @@ export const EvidenceTimeline = memo(function EvidenceTimeline({
                 <Icon />
                 <div>
                   <strong title={scan ? undefined : entry.actor}>{author}</strong> · {label}
-                  {detail && <div className="event-details">{detail}</div>}
+                  {detail && <div className="details">{detail}</div>}
                 </div>
               </div>
             </TimelineItem>
           );
         })}
-      </EvidenceFeed>
-    </section>
+      </Timeline>
+    </TimelineSection>
   );
 });
-
-const EvidenceFeed = styled(Timeline)(({ theme }) => ({
-  containerType: "inline-size",
-  fontSize: 14,
-  lineHeight: "22px",
-  "& .event": {
-    display: "grid",
-    gridTemplateColumns: "136px 18px minmax(0, 1fr)",
-    columnGap: 8,
-    alignItems: "start",
-  },
-  "& svg": { fontSize: 18, marginTop: 2, color: theme.palette.primary.main },
-  "& strong": { fontWeight: 650 },
-  "& .event-details": {
-    color: theme.palette.text.secondary,
-    fontSize: 13,
-    lineHeight: "20px",
-    whiteSpace: "pre-wrap",
-    marginTop: 2,
-  },
-  "@container (max-width: 520px)": {
-    "& .event": { gridTemplateColumns: "18px minmax(0, 1fr)" },
-    "& time": { gridColumn: "1 / -1" },
-  },
-}));

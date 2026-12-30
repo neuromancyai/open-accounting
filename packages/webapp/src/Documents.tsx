@@ -1,27 +1,24 @@
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
-  ButtonBase,
   InputAdornment,
   Paper,
   Tab,
   Tabs,
   TableRow,
   TableCell,
-  TableSortLabel,
   TextField,
 } from "@mui/material";
-import { styled } from "@mui/material/styles";
+import { darken, styled } from "@mui/material/styles";
 import Add from "@mui/icons-material/Add";
-import Search from "@mui/icons-material/Search";
+import Search from "@mui/icons-material/SearchRounded";
 import Attachment from "@mui/icons-material/AttachFile";
 import Sale from "@mui/icons-material/NorthEast";
 import Purchase from "@mui/icons-material/SouthWest";
 import { Link, useOutletContext, useSearchParams } from "react-router";
 import {
-  czk,
-  minor,
-  DocumentKind,
+  bankAccountKey,
+  signedMinor,
   type Book,
   type DocumentRow,
   type Register,
@@ -31,12 +28,13 @@ import {
 import { date, money, statuses } from "./display.js";
 import { Files } from "./DocumentFiles.js";
 import { agendaPath, isAdvance } from "./paths.js";
-import { kinds, registerFor, rowLink } from "./documentForm.js";
+import { invoiceKinds, isInvoiceKind, kinds, registerFor, rowLink } from "./documentForm.js";
 import { useAbsoluteNavigate } from "./navigation.js";
-import { DataTable, Detail } from "./Agendas.js";
+import { Detail, ReceivedDetail } from "./Agendas.js";
+import { RegisterPagination, RegisterTable, type RegisterColumn } from "./RegisterTable.js";
 import { PurchaseDetail, RegisterPanel } from "./Agendas.styles.js";
 import { Tools, StatusChip } from "./layout.js";
-import { border, theme } from "./theme.js";
+import { tableHeaderBackground, theme } from "./theme.js";
 import type { Context } from "./Workspace.js";
 
 const Toolbar = styled("header")({
@@ -72,109 +70,75 @@ const Toolbar = styled("header")({
     fontSize: 23,
     borderRadius: 7,
     marginRight: 9,
-    backgroundColor: "#dedbff",
-    color: "#5346cb",
-  },
-  "& [data-page=purchase] .MuiSvgIcon-root": { backgroundColor: "#cef1e5", color: "#08775b" },
-});
-
-const FloatingActions = styled("div")({
-  display: "grid",
-  gridTemplateColumns: "1fr 1fr",
-  position: "fixed",
-  zIndex: theme.zIndex.fab,
-  right: "clamp(24px, 3.8vw, 52px)",
-  bottom: "calc(44px + env(safe-area-inset-bottom))",
-  background: "#fff",
-  border: "1px solid #dfe3ee",
-  borderRadius: 15,
-  boxShadow: "0 3px 10px #1922370e, 0 1px 3px #1922370a",
-  "&::after": {
-    content: '""',
-    position: "absolute",
-    left: "50%",
-    top: 12,
-    bottom: 12,
-    width: 1,
-    background: "#e4e8f1",
-    pointerEvents: "none",
-  },
-  "& a": {
-    height: 44,
-    paddingInline: 14,
-    gap: 7,
-    borderRadius: "14px 0 0 14px",
-    fontSize: 13,
-    fontWeight: 500,
-    color: "#39465e",
-    whiteSpace: "nowrap",
-    transition: "background-color 120ms",
-  },
-  "& a:last-of-type": { borderRadius: "0 14px 14px 0" },
-  "& a.Mui-focusVisible": { outline: "2px solid " + theme.palette.primary.main, outlineOffset: -2 },
-  "& .MuiSvgIcon-root": { fontSize: 19, padding: 1, borderRadius: 6, background: "#efedff", color: "#5549d6" },
-  "& [data-action=receive] .MuiSvgIcon-root": { background: "#e1f6ef", color: "#08775b" },
-  "@media(hover:hover)": {
-    "& [data-action=issue]:hover": { backgroundColor: "#f6f5ff" },
-    "& [data-action=receive]:hover": { backgroundColor: "#f1faf7" },
-  },
-  "@media(max-width:850px), (max-height:735px)": {
-    right: 20,
-    bottom: "calc(18px + env(safe-area-inset-bottom))",
-  },
-  "@media(max-width:480px)": {
-    insetInline: 0,
-    marginInline: "auto",
-    width: "fit-content",
   },
 });
 
-const directions = [
-  { page: "invoice", tab: "Vydané", Icon: Sale, action: "issue", label: "Vydat" },
-  { page: "purchase", tab: "Přijaté", Icon: Purchase, action: "receive", label: "Přijmout" },
-] as const;
+export const directions = {
+  issued: {
+    page: "invoice",
+    tab: "Vydané",
+    Icon: Sale,
+    action: "issue",
+    label: "Vydat",
+    colors: { backgroundColor: "#dedbff", color: "#5346cb" },
+  },
+  received: {
+    page: "purchase",
+    tab: "Přijaté",
+    Icon: Purchase,
+    action: "receive",
+    label: "Přijmout",
+    colors: { backgroundColor: "#cef1e5", color: "#08775b" },
+  },
+} as const;
 
-const DocumentHeader = memo(function DocumentHeader({
-  root,
-  list,
-  write,
-}: {
-  root: string;
-  list: "invoice" | "purchase";
-  write: boolean;
-}) {
+function directionFor(page: Register) {
+  return page === "invoice" || page === "issuedAdvance" ? "issued" : "received";
+}
+
+export function DocumentAction({ root, page }: { root: string; page: Register }) {
+  const { page: target, action, label, colors } = directions[directionFor(page)];
+  const { backgroundColor, color } = action === "receive"
+    ? colors
+    : { backgroundColor: theme.palette.primary.main, color: "common.white" };
   return (
-    <Toolbar aria-label="Doklady">
-      <Tabs variant="fullWidth" value={list} aria-label="Směr dokladů">
-        {directions.map(({ page, tab, Icon }) => (
+    <Button
+      variant="contained"
+      startIcon={<Add />}
+      data-action={action}
+      aria-label={label + " fakturu"}
+      component={Link}
+      to={agendaPath(root, target) + "/new"}
+      state={{ overlay: true }}
+      sx={{
+        backgroundColor,
+        color,
+        minWidth: 126,
+        "&:hover": { backgroundColor: darken(backgroundColor, action === "receive" ? 0.06 : 0.12) },
+      }}
+    >
+      {label}
+    </Button>
+  );
+}
+
+const DocumentHeader = memo(function DocumentHeader({ root, list }: { root: string; list: "invoice" | "purchase" }) {
+  return (
+    <Toolbar aria-label="Faktury">
+      <Tabs variant="fullWidth" value={list} aria-label="Směr faktur">
+        {Object.values(directions).map(({ page, tab, Icon, colors }) => (
           <Tab
             key={page}
             component={Link}
             data-page={page}
             label={tab}
             value={page}
-            icon={<Icon />}
+            icon={<Icon sx={colors} />}
             iconPosition="start"
             to={agendaPath(root, page)}
           />
         ))}
       </Tabs>
-      {write && (
-        <FloatingActions data-document-actions role="group" aria-label="Nový doklad">
-          {directions.map(({ page, action, label }) => (
-            <ButtonBase
-              key={page}
-              data-action={action}
-              aria-label={label + " doklad"}
-              component={Link}
-              to={agendaPath(root, page) + "/new"}
-              state={{ overlay: true }}
-            >
-              <Add /> {label}
-            </ButtonBase>
-          ))}
-        </FloatingActions>
-      )}
     </Toolbar>
   );
 });
@@ -187,97 +151,31 @@ const Area = styled("div")({
   minHeight: 0,
   overflowY: "auto",
   "& > *": { flexShrink: 0 },
-  "& > .register": { flex: "1 0 220px" },
-  // Reserve space inside the register on desktop. On narrow or short screens the
-  // whole list scrolls together above the actions, including the filters and detail.
-  "&[data-write] > .register": {
-    paddingBottom: "calc(84px + env(safe-area-inset-bottom))",
-    flexBasis: 284,
-  },
-  "@media(max-width:850px), (max-height:735px)": {
-    "&[data-write]": { marginBottom: "calc(64px + env(safe-area-inset-bottom))" },
-    "&[data-write] > .register": { flexBasis: "auto", paddingBottom: 0 },
-    "&[data-write] > .register > .MuiTableContainer-root": { flex: "1 0 auto", maxHeight: "none" },
-  },
-  "& .totals": { display: "grid", gap: 14, gridTemplateColumns: "repeat(3,minmax(0,1fr))" },
-  "& .totals a": {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 6,
-    padding: "15px 18px",
-    border,
-    background: "#fff",
-    borderRadius: 11,
-    flexWrap: "wrap",
-    fontSize: 13,
-    color: theme.palette.text.secondary,
-  },
-  "& .totals a[aria-current], & .totals a:hover": { background: "#f3f2ff", borderColor: "#a8a1f2", color: "#4c42c7" },
-  "& .totals b": { fontSize: 18, color: "#192237", letterSpacing: -0.35, fontVariantNumeric: "tabular-nums" },
-  "& .totals small": { fontSize: 12, marginLeft: 8 },
+  containerType: "inline-size",
+  "& > .register": { flex: "1 0 265px" },
+  "& .tools": { flexShrink: 0 },
   "& .tools > *": { minWidth: 0 },
+  "& .tools .MuiButton-root": { flexShrink: 0 },
   "& .tools .MuiTextField-root": { maxWidth: 185 },
-  "& .tools .search": { maxWidth: 360, marginRight: "auto" },
+  "& .tools .search": { flex: "1 1 240px", maxWidth: "none" },
   "& .tools .MuiInputLabel-root": { fontSize: 14 },
-  "& .tools .MuiInputLabel-shrink": { background: "#fff", paddingRight: 3 },
-  "& .register td svg": { fontSize: 16, verticalAlign: "middle", marginRight: 6 },
-  "& td .sub": { display: "block", fontSize: 12, color: theme.palette.text.secondary },
+  "& .tools .MuiInputLabel-shrink": { background: tableHeaderBackground, paddingRight: 3 },
+  "& .register td a": { color: "inherit", fontWeight: 600 },
+  "& .register td .truncate > svg": { fontSize: 16, verticalAlign: "middle", marginRight: 6 },
   "& .detail": { overflowWrap: "anywhere" },
   "& .detail > div": { minWidth: 0 },
   "& .files": { padding: "10px 18px" },
   "& .files:empty": { display: "none" },
-  "@media(max-width:850px)": {
-    "& .totals": { gap: 7 },
-    "& .totals a": { padding: 10, alignContent: "flex-start" },
-    "& .totals b": { fontSize: 15 },
+  "@container (max-width: 850px)": {
+    "& > .register": { flexBasis: 320 },
     "& .tools": { flexWrap: "wrap" },
     "& .tools .MuiTextField-root": { flex: "1 1 27%", maxWidth: "none" },
     "& .tools .search": { flexBasis: "100%" },
   },
-  "@media(max-width:540px)": {
-    "& .totals": { gridTemplateColumns: "1fr" },
-    "& .totals a": { padding: "8px 12px" },
+  "@container (max-width: 540px)": {
+    "& > .register": { flexBasis: 395 },
     "& .tools .MuiTextField-root": { flexBasis: "40%" },
     "& .tools .MuiTextField-root.search": { flexBasis: "100%" },
-    "& .register table, & .register tbody": { display: "block", minWidth: 0, width: "100%" },
-    "& .register thead": { display: "none" },
-    "& .register tr": {
-      display: "grid",
-      gridTemplateColumns: "minmax(0, 1fr) auto",
-      alignItems: "center",
-      padding: "12px 14px",
-      borderBottom: border,
-      columnGap: 10,
-      rowGap: 4,
-    },
-    "& .register tr.selected": { boxShadow: "inset 3px 0 " + theme.palette.primary.main },
-    "& .register tr td": {
-      display: "block",
-      overflow: "hidden",
-      whiteSpace: "nowrap",
-      textOverflow: "ellipsis",
-      padding: 0,
-      border: 0,
-      fontSize: 13,
-      boxShadow: "none",
-    },
-    "& .register tr td:nth-of-type(1)": { gridColumn: 1, gridRow: 1 },
-    "& .register tr td:nth-of-type(2)": {
-      gridColumn: 1,
-      gridRow: 3,
-      color: theme.palette.text.secondary,
-      fontSize: 12,
-    },
-    "& .register tr td:nth-of-type(3)": { gridColumn: 1, gridRow: 2 },
-    "& .register tr td:nth-of-type(4)": { gridColumn: 2, gridRow: 2, textAlign: "right", fontSize: 12 },
-    "& .register tr td:nth-of-type(5)": { display: "none" },
-    "& .register tr td:nth-of-type(6)": { gridColumn: 2, gridRow: 3, textAlign: "right" },
-    "& .register tr td:nth-of-type(7)": { gridColumn: 2, gridRow: 1 },
-    "& .register td .number": { maxWidth: "100%" },
-    "& .register td.empty": { gridColumn: "1/-1", padding: "18px 0" },
-    "& .register tr td:first-of-type .sub": { display: "inline", marginLeft: 8 },
-    "& .register .MuiTableContainer-root": { maxHeight: "none" },
   },
 });
 const select = { select: { native: true }, inputLabel: { shrink: true } };
@@ -295,8 +193,9 @@ function OtherDetail({
   write: boolean;
 }) {
   const purchase = book.purchases?.find((r) => r.id === row.id);
+  if (purchase) return <ReceivedDetail key={purchase.id} invoice={purchase} root={root} write={write} />;
   const extra = book.supporting?.find((r) => r.id === row.id);
-  const record = purchase ?? extra ?? book.advances?.find((r) => r.id === row.id);
+  const record = extra ?? book.advances?.find((r) => r.id === row.id);
   const links = extra && "originalId" in extra ? [extra.originalId] : extra?.kind === "final" ? extra.advanceIds : [];
   const received = row.direction === "received";
   const applied = book.supporting?.find((d) => d.kind === "final" && d.advanceIds.includes(row.id));
@@ -306,9 +205,7 @@ function OtherDetail({
       ? "advance-tax"
       : row.kind === "advance-tax"
         ? "final"
-        : purchase?.rate
-          ? "correction"
-          : undefined;
+        : undefined;
   return (
     <Paper variant="outlined">
       <PurchaseDetail className="detail">
@@ -348,27 +245,13 @@ function OtherDetail({
         <div>
           {record && <>Vystaveno {date(record.issuedOn)}</>}
           {received && <small>Přijato {date(row.date)}</small>}
-          {purchase && <small>Plnění {date(purchase.suppliedOn)}</small>}
           {extra && "taxableOn" in extra && <small>Datum pro DPH {date(extra.taxableOn)}</small>}
           {row.dueOn && <small>Splatnost {date(row.dueOn)}</small>}
-          {purchase?.lines ? (
-            purchase.lines.map((l, i) => (
-              <small key={i}>
-                {l.description} · {l.quantity} × {money(czk(minor(l.unitNet)))} Kč
-              </small>
-            ))
-          ) : (
-            <small>{row.description}</small>
-          )}
+          <small>{row.description}</small>
         </div>
         <div>
           {extra?.kind === "final" ? "Rozdíl po zálohách" : "Celkem"}
           <b>{money(row.amount)} Kč</b>
-          {purchase?.rate && (
-            <small>
-              DPH {purchase.rate} % · {money(purchase.tax.vat)} Kč
-            </small>
-          )}
           {extra?.difference && (
             <small>
               Základ {money(extra.difference.base)} Kč · DPH {money(extra.difference.vat)} Kč
@@ -397,6 +280,21 @@ function OtherDetail({
     </Paper>
   );
 }
+type SortKey = "number" | "document" | "kind" | "contact" | "date" | "dueOn" | "status" | "amount";
+const collator = new Intl.Collator("cs", { numeric: true, sensitivity: "base" });
+function documentColumns(issued: boolean): RegisterColumn<SortKey>[] {
+  return [
+    ["number", "Číslo", 136],
+    ...(issued ? [] : [["document", "Č. dodavatele", 140] as const]),
+    ["kind", "Typ", "17%"],
+    ["contact", issued ? "Odběratel" : "Dodavatel", "auto"],
+    ["date", issued ? "Vystaveno" : "Přijato", 116],
+    ["dueOn", "Splatnost", 110],
+    ["status", "Stav úhrady", 126],
+    ["amount", "Celkem", 150, "right"],
+  ];
+}
+
 type Props = {
   page: Register;
   selected: string;
@@ -419,6 +317,7 @@ const Item = memo(function Item({
 }) {
   const navigate = useAbsoluteNavigate();
   const issued = row.direction === "issued";
+  const amount = money(row.amount) + " Kč";
   const cls =
     row.kind === "advance"
       ? "advance-row"
@@ -437,26 +336,34 @@ const Item = memo(function Item({
       }}
     >
       <TableCell>
-        <ButtonBase className="number" component={Link} data-open={row.id} to={href}>
+        <Link className="truncate" data-open={row.id} to={href} title={row.number}>
           {row.number}
-        </ButtonBase>
-        {row.document && <span className="sub">{row.document}</span>}
+        </Link>
+      </TableCell>
+      {!issued && (
+        <TableCell>
+          <span className="truncate" title={row.document}>{row.document || "—"}</span>
+        </TableCell>
+      )}
+      <TableCell>
+        <span className="truncate" title={kinds[row.kind]}>
+          {issued ? <Sale color="primary" titleAccess="Vydané" /> : <Purchase color="success" titleAccess="Přijaté" />}
+          {kinds[row.kind]}
+        </span>
       </TableCell>
       <TableCell>
-        {issued ? <Sale color="primary" titleAccess="Vydané" /> : <Purchase color="success" titleAccess="Přijaté" />}
-        {kinds[row.kind]}
-      </TableCell>
-      <TableCell>
-        {attached && <Attachment titleAccess="Přiložené PDF" />}
-        {row.party.name}
+        <span className="truncate" title={row.party.name}>
+          {attached && <Attachment titleAccess="Přiložené PDF" />}
+          {row.party.name}
+        </span>
       </TableCell>
       <TableCell>{date(row.date)}</TableCell>
       <TableCell>{row.dueOn ? date(row.dueOn) : "—"}</TableCell>
       <TableCell>
-        {status ? <StatusChip className={status} label={statuses[status]} /> : <span className="sub">Evidováno</span>}
+        {status ? <StatusChip className={status} label={statuses[status]} /> : "—"}
       </TableCell>
       <TableCell align="right">
-        <b>{money(row.amount)} Kč</b>
+        <b className="truncate" title={amount}>{amount}</b>
       </TableCell>
     </TableRow>
   );
@@ -465,63 +372,98 @@ const months = Array.from({ length: 12 }, (_, i) => new Date(2026, i, 1).toLocal
 export function Documents({ page, selected, tab, current, receivables }: Props) {
   const {
     root,
-    workspace: { book, role, files, documents },
+    workspace: { book, role, files },
   } = useOutletContext<Context>();
   const [params, update] = useSearchParams();
   const navigate = useAbsoluteNavigate();
   const write = role !== "reader";
-  const out = page === "invoice" || page === "issuedAdvance";
-  const list = out ? "invoice" : "purchase";
-  const direction = out ? "issued" : "received";
-  const term = params.get("q") ?? "",
-    month = params.get("month") ?? "",
-    status = page === "invoice" ? (params.get("status") ?? "") : "";
-  const kind = isAdvance(page) ? "advance" : (params.get("type") ?? "");
+  const direction = directionFor(page);
+  const out = direction === "issued";
+  const list = directions[direction].page;
+  const term = params.get("q") ?? "";
+  const month = params.get("month") ?? "";
+  const type = params.get("type");
+  const kind = isAdvance(page) ? "advance" : isInvoiceKind(type) ? type : "";
+  const showStatusFilter = out && (!kind || kind === "invoice");
+  const status = showStatusFilter ? (params.get("status") ?? "") : "";
+  const columns = documentColumns(out);
+  const sort = params.get("sort");
+  const sortKey = columns.find(([key]) => key === sort)?.[0] ?? "date";
   const ascending = params.get("order") === "asc";
+  const [rowsPerPage, setRowsPerPage] = useState(25);
   const id = selected || params.get("record") || "";
   const search = useRef<HTMLInputElement>(null),
     table = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => documentRows(book), [book]);
   const attached = useMemo(() => new Set(files.map((f) => f.source)), [files]);
   const states = useMemo(() => new Map(receivables.map((r) => [r.invoice.id, r.status])), [receivables]);
-  const set = (name: string, value: string) => {
+  const directionRows = useMemo(
+    () => rows.filter((row) => row.direction === direction && isInvoiceKind(row.kind)),
+    [rows, direction],
+  );
+  const set = (name: string, value: string, order?: "asc" | "desc") => {
     const next = new URLSearchParams(params);
     if (value) next.set(name, value);
     else next.delete(name);
+    if (order) next.set("order", order);
+    if (name !== "page") next.delete("page");
     next.delete("record");
     if (name === "type" && value !== "invoice") next.delete("status");
     if (selected || (name === "type" && isAdvance(page)))
       void navigate(agendaPath(root, name === "type" ? list : page) + "?" + next, { replace: true });
     else update(next, { replace: true });
   };
-  const base = useMemo(() => {
+  const filtered = useMemo(() => {
     const q = term.trim().toLocaleLowerCase("cs");
-    return rows.filter(
+    const account = bankAccountKey(q);
+    const matches = directionRows.filter(
       (r) =>
-        r.direction === direction &&
+        (!kind || r.kind === kind) &&
         (!month || r.date.slice(5, 7) === month) &&
         (!status || states.get(r.id) === status) &&
         (!q ||
-          [r.party.name, r.party.ico, r.party.dic, r.number, r.document, r.variableSymbol, r.description]
+          (account && r.bankAccount && bankAccountKey(r.bankAccount) === account) ||
+          [r.party.name, r.party.ico, r.party.dic, r.number, r.document, r.variableSymbol, r.bankAccount, r.description]
             .join(" ")
             .toLocaleLowerCase("cs")
             .includes(q)),
     );
-  }, [term, direction, month, status, rows, states]);
-  const filtered = useMemo(
-    () =>
-      base
-        .filter((r) => !kind || r.kind === kind)
-        .sort(
-          (a, b) =>
-            (ascending ? 1 : -1) *
-            (a.date.localeCompare(b.date) || a.number.localeCompare(b.number, "cs", { numeric: true })),
-        ),
-    [base, kind, ascending],
-  );
-  const active = filtered.find((r) => r.id === id);
+
+    function value(row: DocumentRow) {
+      switch (sortKey) {
+        case "contact": return row.party.name;
+        case "kind": return kinds[row.kind];
+        case "status": {
+          const state = states.get(row.id);
+          return state ? statuses[state] : "";
+        }
+        default: return row[sortKey] ?? "";
+      }
+    }
+    return matches.sort((a, b) => {
+      const byColumn = sortKey === "amount"
+        ? Number(signedMinor(a.amount) - signedMinor(b.amount))
+        : collator.compare(value(a), value(b));
+      return (ascending ? 1 : -1) * (byColumn || a.date.localeCompare(b.date) || collator.compare(a.number, b.number));
+    });
+  }, [term, kind, month, status, directionRows, states, sortKey, ascending]);
+  const activeIndex = id ? filtered.findIndex((r) => r.id === id) : -1;
+  // Old links can still open a receipt or other record without including it in invoice counts.
+  const active = filtered[activeIndex] ?? (id
+    ? rows.find((row) => row.id === id && row.direction === direction && !isInvoiceKind(row.kind))
+    : undefined);
+  const requestedPage = Math.max(0, (parseInt(params.get("page") ?? "", 10) || 1) - 1);
+  const currentPage = activeIndex >= 0
+    ? Math.floor(activeIndex / rowsPerPage)
+    : Math.min(requestedPage, Math.max(0, Math.ceil(filtered.length / rowsPerPage) - 1));
+  const start = currentPage * rowsPerPage;
+  const emptyLabel = term.trim() || month || kind || status
+    ? "Žádná shoda"
+    : out ? "Zatím nemáte žádné vydané faktury" : "Zatím nemáte žádné přijaté faktury";
+  const changePage = (pageIndex: number) => set("page", pageIndex ? String(pageIndex + 1) : "");
   const filters = new URLSearchParams(params);
   filters.delete("record");
+  if (type && !isInvoiceKind(type)) filters.delete("type");
   const suffix = filters.toString();
   const href = (r: DocumentRow) => {
     const dest = rowLink(root, r);
@@ -529,86 +471,53 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
     return dest + (dest.includes("?") ? "&" : "?") + suffix;
   };
   useEffect(() => {
-    if (id) table.current?.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
-  }, [id]);
+    if (id) table.current?.querySelector(".selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [id, currentPage, rowsPerPage]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (document.querySelector("[role=dialog]")) return;
+      if (document.querySelector("[role=dialog], [role=listbox]")) return;
       if (e.ctrlKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         search.current?.focus();
         return;
       }
-      if ((e.target as Element).matches("input,select,textarea,button")) return;
+      if ((e.target as Element).closest("input,select,textarea,button,[role=combobox]")) return;
       if (write && e.key === "Insert") void navigate(agendaPath(root, page) + "/new", { state: { overlay: true } });
       const step = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
       const home = e.ctrlKey && e.key === "Home";
       if (!step && !home) return;
       e.preventDefault();
-      const next = filtered[home ? 0 : filtered.findIndex((r) => r.id === id) + step];
+      const index = activeIndex >= 0 ? activeIndex + step : start;
+      const next = filtered[home ? 0 : index];
       if (next) void navigate(href(next), { replace: true });
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [root, page, write, filtered, id, suffix, navigate]);
-  const total = (type: "invoice" | "advance") => {
-    const entries = base.filter((r) => r.kind === type);
-    const value = czk(entries.reduce((sum, r) => sum + minor(r.amount), 0n));
-    const target = registerFor(direction, type);
-    const url = new URLSearchParams(filters);
-    url.delete("type");
-    if (type === "invoice" && kind !== "invoice") url.set("type", type);
-    const selectedCard = kind === type;
-    if (type === "advance") url.delete("status");
-    const to = agendaPath(root, selectedCard ? list : target);
-    return (
-      <ButtonBase
-        component={Link}
-        to={to + (url.size ? "?" + url : "")}
-        aria-current={selectedCard ? "true" : undefined}
-        data-page={type === "advance" ? target : undefined}
-      >
-        <span>
-          {type === "advance" ? "Zálohové faktury" : out ? "Vydané faktury" : "Přijaté faktury"}
-          <small>{entries.length}×</small>
-        </span>
-        <b>{money(value)} Kč</b>
-      </ButtonBase>
-    );
-  };
+  }, [root, page, write, filtered, activeIndex, start, suffix, navigate]);
   return (
     <>
-      <DocumentHeader root={root} list={list} write={write} />
-      <Area data-write={write || undefined}>
-        {!active && (
-          <div className="totals">
-            {total("invoice")}
-            {total("advance")}
-            <ButtonBase component={Link} to={agendaPath(root, list)}>
-              <span>Doklady celkem</span>
-              <b>{base.length}</b>
-            </ButtonBase>
-          </div>
-        )}
+      <DocumentHeader root={root} list={list} />
+      <Area>
         {active && current ? (
-          <Detail layout={documents.layout} root={root} row={current} write={write} tab={tab} />
+          <Detail root={root} row={current} write={write} tab={tab} />
         ) : (
           active && <OtherDetail book={book} row={active} rows={rows} write={write} root={root} />
         )}
         <RegisterPanel variant="outlined" className="register" ref={table}>
-          <Tools className="tools">
+          <Tools className="tools" sx={{ bgcolor: tableHeaderBackground }}>
             <TextField
               className="search"
               type="search"
               inputRef={search}
-              placeholder="Číslo, kontakt, VS nebo popis"
+              placeholder={out ? "Číslo, odběratel, účet, VS nebo popis" : "Číslo, dodavatel, účet, VS nebo popis"}
               value={term}
               onChange={(e) => set("q", e.target.value)}
               slotProps={{
+                htmlInput: { "aria-label": "Hledat fakturu" },
                 input: {
                   startAdornment: (
-                    <InputAdornment position="start">
-                      <Search fontSize="small" />
+                    <InputAdornment position="start" disablePointerEvents>
+                      <Search fontSize="small" color="action" />
                     </InputAdornment>
                   ),
                   endAdornment: <kbd>Ctrl K</kbd>,
@@ -623,13 +532,11 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
               onChange={(e) => set("type", e.target.value)}
             >
               <option value="">Všechny typy</option>
-              {DocumentKind.options
-                .filter((k) => !out || !(k === "receipt" || k === "other"))
-                .map((k) => (
-                  <option key={k} value={k}>
-                    {kinds[k]}
-                  </option>
-                ))}
+              {invoiceKinds.map((k) => (
+                <option key={k} value={k}>
+                  {kinds[k]}
+                </option>
+              ))}
             </TextField>
             <TextField
               select
@@ -645,9 +552,9 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
                 </option>
               ))}
             </TextField>
-            {page === "invoice" && (!kind || kind === "invoice") && (
+            {showStatusFilter && (
               <TextField
-                label="Stav faktury"
+                label="Stav úhrady"
                 select
                 slotProps={select}
                 value={status}
@@ -662,30 +569,19 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
               </TextField>
             )}
             {active && (
-              <Button component={Link} to={agendaPath(root, list)}>
-                Zavřít
-              </Button>
+              <Button onClick={() => changePage(currentPage)}>Zavřít</Button>
             )}
           </Tools>
-          <DataTable
-            labels={[
-              "Číslo",
-              "Typ",
-              "Kontakt",
-              <TableSortLabel
-                active
-                direction={ascending ? "asc" : "desc"}
-                onClick={() => set("order", ascending ? "" : "asc")}
-              >
-                {out ? "Vystaveno" : "Přijato"}
-              </TableSortLabel>,
-              "Splatnost",
-              "Stav",
-              <span className="num">Celkem</span>,
-            ]}
-            count={filtered.length}
+          <RegisterTable
+            key={`${currentPage}/${rowsPerPage}`}
+            label={out ? "Vydané faktury" : "Přijaté faktury"}
+            columns={columns}
+            minWidth={out ? 980 : 1120}
+            sort={{ key: sortKey, direction: ascending ? "asc" : "desc" }}
+            onSort={({ key, direction }) => set("sort", key, direction)}
+            empty={filtered.length ? undefined : emptyLabel}
           >
-            {filtered.map((r) => (
+            {filtered.slice(start, start + rowsPerPage).map((r) => (
               <Item
                 key={r.id}
                 row={r}
@@ -695,7 +591,17 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
                 attached={attached.has(r.id)}
               />
             ))}
-          </DataTable>
+          </RegisterTable>
+          <RegisterPagination
+            count={filtered.length}
+            total={directionRows.length}
+            page={currentPage}
+            rowsPerPage={rowsPerPage}
+            onChange={(next, size) => {
+              setRowsPerPage(size);
+              changePage(next);
+            }}
+          />
         </RegisterPanel>
       </Area>
     </>

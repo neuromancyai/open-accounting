@@ -1,7 +1,7 @@
 import type { RegistryResults, RegistrySuggestion } from "@open-accounting/cloud";
 import { Ico, Dic, type Company, type SubjectKind } from "@open-accounting/ontology";
 
-type Draft = {
+export type Draft = {
   fields: Company;
   auto?: Partial<Pick<RegistrySuggestion, "ico" | "dic" | "name" | "seat">>;
   match?: RegistrySuggestion;

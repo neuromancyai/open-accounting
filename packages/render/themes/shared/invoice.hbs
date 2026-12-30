@@ -1,0 +1,87 @@
+<article>
+  <header>
+    <div class="heading">
+      {{#if draft}}<div class="draft">Náhled · Nevystaveno</div>{{/if}}
+      <h1>Faktura</h1>
+      <div class="identity">
+        <strong class="number">{{number}}</strong>
+        {{#if hasVat}}<span class="kind">Daňový doklad</span>{{/if}}
+      </div>
+    </div>
+  </header>
+
+  <section class="parties">
+    {{> party issuer label="Dodavatel"}}
+    {{> party buyer label="Odběratel"}}
+  </section>
+
+  <section class="terms">
+    {{#if (or paymentMethod variableSymbol bankAccount)}}
+      <div>
+        {{#if bankAccount}}<div class="pair"><span>Bankovní účet</span><b>{{bankAccount}}</b></div>{{/if}}
+        {{#if variableSymbol}}<div class="pair"><span>Variabilní symbol</span><b>{{variableSymbol}}</b></div>{{/if}}
+        {{#if paymentMethod}}<div class="pair"><span>Způsob úhrady</span><b>{{paymentMethod}}</b></div>{{/if}}
+      </div>
+    {{/if}}
+    <div class="dates">
+      <div class="pair"><span>Vystaveno</span><b>{{issuedOn}}</b></div>
+      <div class="pair"><span>{{#if hasVat}}Zdanitelné plnění{{else}}Datum plnění{{/if}}</span><b>{{suppliedOn}}</b></div>
+      <div class="pair due"><span>Splatnost</span><b>{{dueOn}}</b></div>
+    </div>
+  </section>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Položka</th>
+        <th>Množství</th>
+        <th>Jedn. cena{{#if hasVat}} bez DPH{{/if}}</th>
+        {{#if hasVat}}<th>DPH</th>{{/if}}
+        <th>Celkem v Kč</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{#each items}}
+        <tr>
+          <td>{{description}}{{#if productCode}}<small>{{productCode}}</small>{{/if}}</td>
+          <td><small class="label">Množství</small>{{quantity}}{{#if unit}} {{unit}}{{/if}}</td>
+          <td><small class="label">Jedn. cena{{#if ../hasVat}} bez DPH{{/if}} v Kč</small>{{money unitNet}}</td>
+          {{#if ../hasVat}}<td><small class="label">DPH</small>{{rate}} %</td>{{/if}}
+          <td><small class="label">Celkem v Kč</small>{{money gross}}</td>
+        </tr>
+      {{/each}}
+    </tbody>
+  </table>
+
+  <section class="summary">
+    {{#if (eq payment.method "transfer")}}
+      <div id="payment" hidden>
+        <img width="132" height="132" alt="QR Platba">
+        <small>QR Platba</small>
+      </div>
+      <script type="module" src="payment.js"></script>
+    {{/if}}
+    <div class="amounts">
+      {{#if hasVat}}
+        {{#each taxGroups}}
+          <div class="pair"><span>Základ daně{{#if ../taxGroups.[1]}} · {{rate}} %{{/if}}</span><b>{{money net}} Kč</b></div>
+          <div class="pair"><span>DPH {{rate}} %</span><b>{{money vat}} Kč</b></div>
+        {{/each}}
+      {{/if}}
+      {{#if (ne gross total)}}<div class="pair"><span>Před zaokrouhlením</span><b>{{money gross}} Kč</b></div>{{/if}}
+      {{#if (ne payment.displayAmount total)}}<div class="pair"><span>Celkem</span><b>{{money total}} Kč</b></div>{{/if}}
+      <footer>
+        {{#if (ne payment.displayAmount total)}}
+          <span>Zbývá uhradit</span><strong>{{money payment.displayAmount}} <i>Kč</i></strong>
+        {{else}}
+          <span>Celkem</span><strong>{{money total}} <i>Kč</i></strong>
+        {{/if}}
+      </footer>
+    </div>
+  </section>
+
+  <div class="imprint">
+    <span>{{#if registration}}{{registration}}{{else}}{{issuer.name}}{{/if}}</span>
+    <b>{{number}}</b>
+  </div>
+</article>

@@ -54,24 +54,6 @@ export const Tools = styled("div")({
   },
 });
 
-export const TableFooter = styled("footer")({
-  display: "flex",
-  alignItems: "center",
-  gap: 26,
-  padding: "13px 18px",
-  fontSize: 12.5,
-  color: theme.palette.text.secondary,
-  borderTop: border,
-  "& span:first-child": { marginLeft: "auto" },
-  "& b": { color: theme.palette.text.primary, fontSize: 13.5, marginLeft: 6, fontWeight: 650 },
-  "@media (max-width: 720px)": {
-    flexWrap: "wrap",
-    gap: 6,
-    justifyContent: "space-between",
-    "& span:first-child": { marginLeft: 0 },
-  },
-});
-
 export const StatusChip = styled(Chip)({
   "&.MuiChip-root": { fontSize: 12, fontWeight: 600, borderRadius: 6, height: 23 },
   "& .MuiChip-label": { color: "inherit", padding: "0 9px" },
@@ -79,6 +61,4 @@ export const StatusChip = styled(Chip)({
   "&.paid": { background: "#def6ed", color: "#147253" },
   "&.unpaid": { background: "#e7effe", color: "#315d9f" },
   "&.late": { background: "#ffeaeb", color: "#b23343" },
-  "&.scoped": { color: "#116748", background: "#dbf8e9" },
-  "&.planned": { color: "#54617b", background: "#eef1f7" },
 });

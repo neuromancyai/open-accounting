@@ -1,4 +1,4 @@
-import { subjectAccess, type Account, type EM } from "./db.js";
+import { removedEvidence, subjectAccess, type Account, type EM } from "./db.js";
 import { RecognitionRow } from "./workTables.js";
 import type { Library } from "./api.js";
 
@@ -7,6 +7,7 @@ import type { Library } from "./api.js";
 export function library(em: EM, account: Account, subject: string): Promise<Library> {
   return em.transactional(async (tx) => {
     await subjectAccess(tx, account, subject);
+    const removed = await removedEvidence(tx, subject);
     const tasks: Library["tasks"] = {};
     const changes: NonNullable<Library["changes"]> = {};
     const imports: Library["imports"] = {};
@@ -21,7 +22,9 @@ export function library(em: EM, account: Account, subject: string): Promise<Libr
        ORDER BY t.task_number`,
       [subject],
     );
-    for (const { source, id, task_number } of assignments) (tasks[source] ??= []).push({ id, number: task_number });
+    for (const { source, id, task_number } of assignments) {
+      if (!removed.documents.has(source)) (tasks[source] ??= []).push({ id, number: task_number });
+    }
 
     const committed = await tx.execute<{ source: string; id: string; title: string }[]>(
       `SELECT w.work AS id, JSON_VALUE(w.snapshot, '$.change.title') AS title, s.source
@@ -29,22 +32,28 @@ export function library(em: EM, account: Account, subject: string): Promise<Libr
        WHERE w.subject = ? AND w.phase = 'committed' ORDER BY w.time`,
       [subject],
     );
-    for (const { source, id, title } of committed) (changes[source] ??= []).push({ id, title });
+    for (const { source, id, title } of committed) {
+      if (!removed.documents.has(source)) (changes[source] ??= []).push({ id, title });
+    }
     const jobs = await tx.execute<{ file: string; name: string }[]>(
       `SELECT file, JSON_VALUE(progress, '$.name') AS name FROM work_import
        WHERE subject = ? AND file IS NOT NULL AND phase IN ('queued', 'running', 'done')`,
       [subject],
     );
-    for (const { file, name } of jobs) (imports[file] ??= []).push(name);
+    for (const { file, name } of jobs) {
+      if (!removed.files.has(file)) (imports[file] ??= []).push(name);
+    }
 
     for (const { file, status, result } of await tx.find(RecognitionRow, { subject })) {
-      recognition[file] =
-        status === "recognized" && result?.status === "recognized"
-          ? result
-          : {
-              status: status === "recognized" ? "failed" : status,
-              ...(result?.classification && { classification: result.classification }),
-            };
+      if (removed.files.has(file)) continue;
+      // Older jobs may contain a preliminary classification. Only publish the final result.
+      if (status !== "recognized" || result?.status !== "recognized") {
+        recognition[file] = { status: status === "recognized" ? "failed" : status };
+        continue;
+      }
+      recognition[file] = result.comparison
+        ? { status, method: "ai", comparison: result.comparison, at: result.at }
+        : { status, method: result.method, data: result.data, at: result.at };
     }
     return { tasks, changes, imports, recognition };
   });

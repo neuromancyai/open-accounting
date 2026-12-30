@@ -5,6 +5,12 @@
       "path": "packages/ontology"
     },
     {
+      "path": "packages/intelligence"
+    },
+    {
+      "path": "packages/render"
+    },
+    {
       "path": "packages/cloud"
     },
     {

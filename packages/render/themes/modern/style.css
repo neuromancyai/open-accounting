@@ -1,0 +1,93 @@
+:root {
+  --ink: #171d3d;
+  --muted: #565e7b;
+  --rule: #e3e5f4;
+  --violet: #5140d6;
+  --mint: #72f6d5;
+  --qr-ink: #262160;
+}
+header {
+  margin-inline: calc(-1 * var(--gutter));
+  padding: 32px var(--gutter);
+  min-height: 192px;
+  overflow: hidden;
+  color: white;
+  background:
+    linear-gradient(105deg, #151838 7%, #201f51 30%, transparent 72%),
+    repeating-radial-gradient(ellipse 270px 183px at 105% 178%, transparent 0 15px, #ddd5ff50 15.5px 16px, transparent 16.5px 18px),
+    linear-gradient(110deg, #24215f, #5344bf);
+}
+.heading { width: 100% }
+h1 { font-size: clamp(42px, 7.7vw, 65px); line-height: 1.05; letter-spacing: -.055em; font-weight: 750 }
+h1::after { content: "."; color: var(--mint) }
+.heading:has(.kind) { padding-top: 23px }
+.kind { position: absolute; top: 0; left: 0; display: flex; align-items: center; gap: 9px; color: var(--mint) }
+.kind::before { content: ""; height: 2px; width: 21px; background: currentColor }
+.draft { color: white; font-size: 10px }
+.number { display: block; margin-top: 11px; color: #e6e5ff; font-size: 19px; line-height: 1.25; font-weight: 550; letter-spacing: .03em }
+.caption { color: var(--violet); display: flex; align-items: center; gap: 7px }
+.caption::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #7960ff }
+.parties > :last-child .caption::before { background: #16be9a }
+.parties strong { font-size: 20px; font-weight: 720; line-height: 1.3; letter-spacing: -.035em }
+.terms {
+  position: relative;
+  padding: 19px 22px;
+  background: #f4f3fc;
+  border-radius: 13px;
+}
+.terms:has(> div + div)::after {
+  content: "";
+  position: absolute;
+  inset: 20% 50%;
+  border-left: 1px solid #d5d6ef;
+}
+.due b, .due span { color: var(--violet); font-weight: 700 }
+th { border-bottom-color: #b7b7da; color: #535681 }
+td:first-child { font-weight: 550 }
+td:last-child { color: #2e2877 }
+.summary { align-items: center }
+#payment { width: 140px; border-radius: 10px; border: 1px solid var(--rule); overflow: hidden }
+#payment small { color: var(--violet); padding-bottom: 10px }
+.amounts { width: 59% }
+.amounts .pair { padding-inline: 5px }
+footer {
+  padding: 15px 19px;
+  border-radius: 10px;
+  background: #383475;
+  color: white;
+}
+footer span { font-size: 14px; font-weight: 600 }
+footer strong { font-size: clamp(22px, 3.5vw, 29px); font-weight: 650; letter-spacing: -.025em }
+footer i { font-size: .76em }
+.imprint { position: relative; padding-top: 13px; border-top: 1px solid #dde0f0 }
+.imprint::before {
+  content: "";
+  position: absolute;
+  width: 62px;
+  height: 3px;
+  top: -2px;
+  background: linear-gradient(90deg, #5545ee 68%, #40d9b8 68%);
+}
+.imprint b { color: var(--violet); letter-spacing: .04em }
+@page :first { margin-top: 0 }
+@media print {
+  article { min-height: 283mm }
+  article:has(tbody tr:nth-child(8)) header { min-height: 178px; padding-block: 22px }
+}
+@media screen and (max-width: 680px) {
+  header { min-height: 156px; padding-block: 24px }
+  .number { font-size: 15px }
+  .parties strong { font-size: 17px }
+  .terms, footer { padding: 15px }
+  #payment { width: 126px }
+}
+@media screen and (max-width: 520px) {
+  header { min-height: 144px }
+  .kind { font-size: 8px }
+  .kind::before { width: 12px }
+  h1 { font-size: clamp(33px, 9.5vw, 42px) }
+  .number { font-size: 13px }
+  .terms:has(> div + div)::after { display: none }
+  .dates:not(:only-child) { margin-top: -10px; padding-top: 10px; border-top: 1px solid #d5d6ef }
+  .amounts { width: 100% }
+}

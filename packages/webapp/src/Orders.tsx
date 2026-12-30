@@ -8,6 +8,7 @@ import DeliveryIcon from "@mui/icons-material/LocalShippingOutlined";
 import SupplyIcon from "@mui/icons-material/Inventory2Outlined";
 import {
   commercialRole,
+  invoicedSupply,
   tradeHistory,
   DateOnly,
   remainingQuantity,
@@ -128,7 +129,7 @@ function Trade({ desk }: { desk: Desk }) {
       {item === "new" && !readonly ? (
         (params.has("from") && !source) ||
         (params.has("document") &&
-          !state.documents.some((d) => d.id === params.get("document") && d.status !== "archived")) ? (
+          !state.documents.some((d) => d.id === params.get("document") && d.status !== "archived" && !d.unresolved?.length)) ? (
           <p>Zdroj není dostupný</p>
         ) : (
           <Create key={params.toString()} desk={desk} source={source} initial={tab === "all" ? "order" : tab} />
@@ -420,6 +421,7 @@ function Detail({ desk, event: a }: { desk: Desk; event: Activity }) {
       {!readonly &&
         a.kind === "supply" &&
         !invoice &&
+        !invoicedSupply(state, a.id) &&
         (issued || role === "buyer") &&
         (a.date >= profile.from && a.date <= profile.through ? (
           <div>

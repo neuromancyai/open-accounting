@@ -23,12 +23,12 @@ import {
   type SubjectPeriod,
 } from "../src/index.js";
 
-const january: SubjectPeriod = {
-  from: "2026-01-01",
+const januaryBase = {
+  from: null,
   regime: "tax-records",
-  vatStatus: "payer",
   expenseMethod: "actual",
-};
+} as const;
+const january: SubjectPeriod = { ...januaryBase, vatStatus: "payer", vatFilingPeriod: "monthly" };
 const osvc: NewCompany = {
   kind: "osvc",
   name: "Jan Malý",
@@ -72,7 +72,9 @@ test("wizard requirements follow the full VAT history, including identified pers
 
 test("only legacy books receive the old payer and double-entry defaults", () => {
   const { periods, ...legacy } = osvc;
-  assert.deepEqual(periodsOf(legacy), [{ from: january.from, vatStatus: "payer", regime: "accounting" }]);
+  assert.deepEqual(periodsOf(legacy), [
+    { from: january.from, vatStatus: "payer", vatFilingPeriod: "monthly", regime: "accounting" },
+  ]);
   assert.throws(() => openBusiness.run(legacy as NewCompany), { code: "missing-period" });
   const prior = execute({ company: legacy, receipts: [], invoices: [] }, { type: "issue", data: service });
   const completed = completeDeclaration.run(legacy, { regime: "accounting", expenseMethod: "actual" });
@@ -182,8 +184,10 @@ test("same postings, January accrual and output VAT, February bank income, open 
 test("percentage expenses use income records even with books, flat tax remains distinct", () => {
   const percent = { ...january, regime: "accounting", expenseMethod: "percentage" } as const;
   assert.equal(incomeBasis.run({ ...osvc, periods: [percent] }), "income-and-claims");
-  const flat = { ...january, expenseMethod: undefined, flatTax: true } as const;
-  assert.throws(() => businessPeriods.run("osvc", [flat]), { code: "invalid-flat-tax" });
+  const flat = { ...januaryBase, expenseMethod: undefined, flatTax: true } as const;
+  assert.throws(() => businessPeriods.run("osvc", [{ ...flat, vatStatus: "payer", vatFilingPeriod: "monthly" }]), {
+    code: "invalid-flat-tax",
+  });
   assert.equal(
     incomeBasis.run({ ...osvc, periods: [{ ...flat, vatStatus: "identified-person" }] }),
     "flat-tax-records",
@@ -195,7 +199,7 @@ test("percentage expenses use income records even with books, flat tax remains d
 
 test("§ 50 domestic exemption has no VAT rate, tax point, 15-day VAT check or 343 posting", () => {
   for (const vatStatus of ["non-payer", "identified-person"] as const) {
-    const unit = { ...osvc, periods: [{ ...january, vatStatus }], dic: vatStatus === "non-payer" ? "" : osvc.dic };
+    const unit = { ...osvc, periods: [{ ...januaryBase, vatStatus }], dic: vatStatus === "non-payer" ? "" : osvc.dic };
     const book = create(unit, { ...service, rate: null, issuedOn: "2026-03-01", dueOn: "2026-03-20" });
     assert.equal(book.invoices[0].tax.taxableOn, null);
     assert.equal(book.invoices[0].claim.original, "100.00");
@@ -209,9 +213,12 @@ test("§ 50 domestic exemption has no VAT rate, tax point, 15-day VAT check or 3
 });
 
 test("VAT history is strictly ordered and applies on the supply date, independently of annual settings", () => {
-  const nonpayer = { ...january, vatStatus: "non-payer" } as const;
+  const nonpayer = { ...januaryBase, vatStatus: "non-payer" } as const;
   const february = { ...january, from: "2026-02-01" };
   const changed = { ...osvc, periods: [nonpayer, february] };
+  assert.equal(periodAt(changed, "2026-01-01").vatStatus, "non-payer");
+  const firstDay = { ...osvc, periods: [nonpayer, { ...january, from: "2026-01-01" }] };
+  assert.equal(periodAt(firstDay, "2026-01-01").vatStatus, "payer");
   assert.equal(periodAt(changed, "2026-02-01").vatStatus, "payer");
   const before = create(changed, { ...service, issuedOn: "2026-02-02", rate: null });
   const after = execute(before, {
@@ -269,6 +276,24 @@ test("registration is needed at issue time and stays frozen on each document", (
   assert.equal(verifyBook.run(edited).invoices, 1);
 });
 
+test("a VAT filing period is required for payers and forbidden for other statuses", () => {
+  const book = create(osvc);
+  const previous = vatHistoryOf(book.company);
+  const payer = { from: january.from, vatStatus: "payer" };
+  assert.equal(openBusiness.schema.safeParse({ ...osvc, periods: [{ ...januaryBase, vatStatus: "payer" }] }).success, false);
+  for (const period of [
+    payer,
+    { ...previous[0], vatStatus: "non-payer" },
+    { ...previous[0], vatStatus: "identified-person" },
+  ])
+    assert.throws(() => updateVatHistory.run(book, { previous, periods: [period] }), {
+      code: "invalid-vat-filing-period",
+    });
+  const quarterly = { ...payer, vatFilingPeriod: "quarterly" };
+  const changed = updateVatHistory.run(book, { previous, periods: [quarterly] });
+  assert.deepEqual(vatHistoryOf(changed), [quarterly]);
+});
+
 test("VAT settings preserve annual choices, reject stale writes and protect invoiced dates", () => {
   const book = create(osvc);
   const previous = vatHistoryOf(book.company);
@@ -291,7 +316,7 @@ test("VAT settings preserve annual choices, reject stale writes and protect invo
     { code: "invalid-period" },
   );
   assert.throws(
-    () => updateVatHistory.run(book, { previous, periods: [...previous, { ...later, vatStatus: "payer" }] }),
+    () => updateVatHistory.run(book, { previous, periods: [...previous, { ...previous[0], from: later.from }] }),
     { code: "unchanged-vat-status" },
   );
   assert.throws(() => updateVatHistory.run(book, { previous, periods: [{ ...previous[0], regime: "accounting" }] }), {
@@ -301,14 +326,17 @@ test("VAT settings preserve annual choices, reject stale writes and protect invo
 });
 
 test("a newly assigned DIČ does not rewrite earlier non-payer documents", () => {
-  const nonpayer = { ...osvc, dic: "", periods: [{ ...january, vatStatus: "non-payer" as const }] };
+  const nonpayer = { ...osvc, dic: "", periods: [{ ...januaryBase, vatStatus: "non-payer" as const }] };
   const issued = create(nonpayer, { ...service, rate: null });
   const book = execute(issued, {
     type: "receive",
     data: { ...service, net: "100", supplier: service.buyer, document: "A", rate: null, receivedOn: service.issuedOn },
   });
   const previous = vatHistoryOf(nonpayer);
-  const change = { previous, periods: [...previous, { from: "2026-02-01", vatStatus: "payer" }] };
+  const change = {
+    previous,
+    periods: [...previous, { from: "2026-02-01", vatStatus: "payer", vatFilingPeriod: "monthly" }],
+  };
   assert.throws(() => updateVatHistory.run(book, change), { code: "required-text" });
   const company = updateVatHistory.run(book, change, "CZ11111111");
   const after = execute(

@@ -6,6 +6,7 @@ import {
   emptyEvidence,
   evidenceUsage,
   evidenceTranscriptions,
+  canLink,
   correctObservation,
   processEvidence,
   primaryEvidenceTarget,
@@ -158,7 +159,8 @@ test("incomplete raw files and unrelated descriptions can be kept and archived f
     () => s.run({ type: "revise", document: d, files: [randomUUID()], data: { kind: "other" } }),
     /document-link/,
   );
-  assert.equal(s.state.artifacts.length, 1);
+  assert.equal(s.state.artifacts.length, 0);
+  assert.deepEqual(s.state.documents[1].files, []);
 });
 test("received PDFs retain their original file and record while observations stay editable", () => {
   const record: DocumentRow = {
@@ -263,6 +265,28 @@ test("independent proposals require a live compatible target, revisions invalida
   );
   assert.throws(() => s.run({ type: "revise", document, data: { kind: "delivery-note" }, files: [] }), /document-link/);
   s.run({ type: "unlink", document, target });
+  assert.deepEqual(s.state.documents[0].links, []);
+});
+test("open recognition differences block review and new links while leaving safe actions available", () => {
+  const s = scenario();
+  const document = s.run({ type: "capture", files: [], data: { kind: "order" } });
+  const linked = s.run({ type: "register", document, event: order });
+  const target = { type: "activity" as const, id: s.run({ type: "register", event: { ...order, number: "O2" } }) };
+  const proposal = s.run({ type: "propose", document, target, reason: "Reference" });
+  s.state.documents[0].unresolved = ["/number"];
+  const error = { code: "recognition-unresolved" };
+  assert.equal(canLink(s.state.documents[0], target, s.state, { ico: seller, records: [] }), false);
+  assert.throws(() => s.run({ type: "review", document, status: "reviewed" }), error);
+  assert.throws(() => s.run({ type: "link", document, target }), error);
+  assert.throws(() => s.run({ type: "decide", proposal, accept: true }), error);
+  assert.throws(() => s.run({ type: "register", document, event: { ...order, number: "O3" } }), error);
+  s.run({ type: "decide", proposal, accept: false });
+  s.run({ type: "unlink", document, target: { type: "activity", id: linked } });
+  assert.deepEqual(s.state.documents[0].unresolved, ["/number"]);
+  s.run({ type: "correct", document, changes: { number: "O2" }, files: [] });
+  s.run({ type: "link", document, target });
+  assert.deepEqual(s.state.documents[0].links, [target]);
+  s.run({ type: "review", document, status: "archived" });
   assert.deepEqual(s.state.documents[0].links, []);
 });
 test("one order supports partial deliveries and direct supply without double allocation", () => {

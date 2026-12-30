@@ -1,14 +1,14 @@
 import { runImport } from "../src/imports.js";
 import { runRecognition } from "../src/recognition.js";
-import { createRecognizer } from "../src/recognizer.js";
+import { compareRecognition, createRecognizer } from "@open-accounting/intelligence";
 import { AgentRow, JobRow, RecognitionRow, TaskLog, TaskRow } from "../src/workTables.js";
-import { starterZip } from "../src/templates.js";
+import { builtinTemplate, templateZip } from "@open-accounting/render";
 import { test } from "node:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { verifyBook, openBusiness, law, minor, czk, evidenceUsage } from "@open-accounting/ontology";
 import { createApp } from "../src/index.js";
-import { invoiceStats } from "../src/stats.js";
+import { publicStats } from "../src/stats.js";
 import {
   apply,
   AuthSession,
@@ -43,6 +43,7 @@ function setup(db: Database) {
   const app = createApp({
     db,
     origin,
+    vatLookup: async (dic) => ({ dic, type: "not-found", generatedOn: "2026-01-01", accounts: [] }),
     send: async (_, subject, text) => {
       messages.push(subject + " " + text);
     },
@@ -86,6 +87,10 @@ function setup(db: Database) {
       if (response.headers.get("content-disposition")?.includes("attachment")) {
         assert.equal(response.status, status);
         return Buffer.from(await response.arrayBuffer());
+      }
+      if (response.headers.get("content-type")?.startsWith("text/html")) {
+        assert.equal(response.status, status);
+        return response.text();
       }
       const data = await response.json();
       if (data.errors) assert.match(response.headers.get("content-type") ?? "", /^application\/problem\+json/);
@@ -182,7 +187,8 @@ integration(
           assert.equal(input.contents.toString("base64"), upload.base64);
           assert.equal((await lookup()).recognition[file].status, "processing");
           assert.equal((await revise(1, "order", 422)).error, "recognition-pending");
-          return { status: "recognized", method: "ai", data: { ...transcription, lines: [...transcription.lines] } };
+          const data = { ...transcription, lines: [...transcription.lines] };
+          return compareRecognition(data, data);
         },
         subject,
       );
@@ -190,7 +196,13 @@ integration(
     assert.equal(calls, 1);
     const proposal = (await reader(base + "library")).recognition[file];
     assert.equal(proposal.method, "ai");
-    assert.deepEqual(proposal.data, transcription);
+    assert.deepEqual(proposal.comparison, {
+      type: "successful",
+      passes: [transcription, transcription],
+      consensus: transcription,
+      differences: [],
+    });
+    assert.ok(!("data" in proposal));
     const ready = await call(base + "evidence");
     assert.deepEqual(ready.documents[0].data, transcription);
     assert.equal(ready.history.length, 1);
@@ -220,7 +232,7 @@ integration(
     const second = await call(base + "intake", { requestId: randomUUID(), upload });
     const secondFile = second.artifacts.at(-1).id;
     const retrySecond = () => call(base + "library/" + secondFile + "/recognize", {});
-    await runRecognition(db, async () => ({ status: "unconfigured" }), subject);
+    await runRecognition(db, async () => ({ type: "unconfigured" }), subject);
     assert.deepEqual((await lookup()).recognition[secondFile], { status: "unconfigured" });
     const attempts: string[] = [];
     const model = createRecognizer(
@@ -236,14 +248,13 @@ integration(
     await retrySecond();
     await runRecognition(db, model, subject);
     const failure = (await lookup()).recognition[secondFile];
-    assert.equal(failure.classification.kind, "invoice");
-    assert.deepEqual(failure, { status: "failed", classification: { kind: "invoice", at: failure.classification.at } });
+    assert.deepEqual(failure, { status: "failed" });
     await retrySecond();
     await runRecognition(db, model, subject);
     const success = (await lookup()).recognition[secondFile];
-    assert.deepEqual(attempts, ["classification", "extraction", "extraction"]);
-    assert.deepEqual(success.classification, failure.classification);
-    assert.deepEqual(success.data, transcription);
+    assert.deepEqual(attempts, ["classification", "extraction", "classification", "extraction", "classification", "extraction"]);
+    assert.ok(!("classification" in success));
+    assert.deepEqual(success.comparison, proposal.comparison);
     assert.equal(await em.count(RecognitionRow, { subject }), 2);
 
     // Saving a financial record from an intake scan consumes its document ID, never a new PDF.
@@ -357,7 +368,6 @@ integration("Elysia assets, origin checks, browser-bound enrollment and single-u
     "/sign-up",
     "/recover",
     "/security",
-    "/laws",
     "/subjects/new",
     "/subjects/1/invoices/issued/26%2F01/items",
   ]) {
@@ -371,6 +381,7 @@ integration("Elysia assets, origin checks, browser-bound enrollment and single-u
     "/.env",
     "/assets/missing.js",
     "/api/unknown",
+    "/laws",
     "/login",
     "/register",
     "/demo",
@@ -413,7 +424,7 @@ integration("Elysia assets, origin checks, browser-bound enrollment and single-u
 });
 
 integration(
-  "public statistics count distinct users and both invoice registers across subjects year to date",
+  "public statistics count signed-in users independently of both invoice registers in the Prague year",
   async (t) => {
     const db = await testDatabase();
     t.after(() => db.close());
@@ -421,12 +432,16 @@ integration(
     await em.begin();
     try {
       const today = "2026-03-01";
-      const before = await invoiceStats(em, today);
-      const earlier = await invoiceStats(em, "2026-02-28");
-      const nextYear = await invoiceStats(em, "2027-01-01");
-      const users = [secret(), secret(), secret()].map((id) =>
-        em.create(User, { id, email: id + "@example.test", created: Date.now() }),
-      );
+      const now = Date.parse(today);
+      const newYear = Date.parse("2025-12-31T23:00:00Z");
+      const nextYear = Date.parse("2026-12-31T23:00:00Z");
+      const before = await publicStats(em, now);
+      const earlier = await publicStats(em, Date.parse("2026-02-28"));
+      const later = await publicStats(em, nextYear);
+      const users = [newYear, newYear - 1, null, now].map((lastLoginAt) => {
+        const id = secret();
+        return em.create(User, { id, email: id + "@example.test", created: newYear - 1, lastLoginAt });
+      });
       const subjects = [secret(), secret()];
       for (const subject of subjects) {
         em.create(Subject, { id: subject, identity: company, year: "2026" });
@@ -485,14 +500,15 @@ integration(
         assert.deepEqual(recorded.book.advances, repeated.book.advances);
         assert.equal(repeated.book.advances?.length, direction === "issued" ? 1 : 2);
       }
-      assert.deepEqual(await invoiceStats(em, today), {
+      // The fourth user signed in without recording any invoices.
+      assert.deepEqual(await publicStats(em, now), {
         year: 2026,
-        users: before.users + 3,
+        users: before.users + 2,
         invoices: before.invoices + 4,
         totalCzk: czk(minor(before.totalCzk) + 36312n),
       });
-      assert.deepEqual(await invoiceStats(em, "2026-02-28"), earlier);
-      assert.deepEqual(await invoiceStats(em, "2027-01-01"), nextYear);
+      assert.deepEqual(await publicStats(em, Date.parse("2026-02-28")), { ...earlier, users: earlier.users + 1 });
+      assert.deepEqual(await publicStats(em, nextYear), later);
     } finally {
       await em.rollback();
     }
@@ -530,11 +546,12 @@ integration("MariaDB subject isolation, membership changes, exact postings and r
   );
   await guest("ares/search", { name: "Anna Nová", start: 0 }, 403, alice.email);
   const profile = { firstName: "Eva", lastName: "Nová" };
-  const period = { from: "2026-01-01", regime: "accounting", vatStatus: "payer" };
+  const openingVat = { from: null, vatStatus: "payer", vatFilingPeriod: "monthly" };
+  const period = { ...openingVat, regime: "accounting" };
   const enrollment = { profile, company: { ...company, kind: "company", periods: [period] } };
   await owner("onboarding", enrollment, 403, bob.email);
   await owner("onboarding", { profile }, 409);
-  const twoPeriods = [period, { ...period, from: "2026-03-02", vatStatus: "non-payer" }];
+  const twoPeriods = [period, { regime: period.regime, from: "2026-03-02", vatStatus: "non-payer" }];
   const multi = { ...enrollment.company, periods: twoPeriods };
   assert.equal((await owner("onboarding", { profile, company: multi }, 422)).error, "single-vat-status");
   assert.equal((await owner("companies", multi, 422)).error, "single-vat-status");
@@ -657,25 +674,28 @@ integration("MariaDB subject isolation, membership changes, exact postings and r
   await owner(base + "evidence", capture, 409);
   await guest(base + "evidence", { ...capture, revision: 1 }, 403);
   await owner(base + "evidence", { ...capture, revision: 1, actor: bob.id }, 422);
-  const contact = { ...sale.buyer, role: "both" };
+  const contact = sale.buyer;
   const template = {
     source: null,
-    upload: { name: "firma.zip", base64: Buffer.from(starterZip()).toString("base64") },
+    upload: { name: "firma.zip", base64: Buffer.from(templateZip(builtinTemplate("classic"))).toString("base64") },
   };
   await guest(base + "contacts", { contact }, 403);
   await guest(base + "files", template, 403);
   const docs = (await owner(base + "book")).documents;
   await guest(base + "documents", docs, 403);
-  const previous = [{ from: period.from, vatStatus: period.vatStatus }];
+  const previous = [openingVat];
   const vat = { previous, periods: [...previous, { from: "2026-03-02", vatStatus: "non-payer" }] };
   await guest(base + "vat", vat, 403);
   grant.role = "accountant";
   await em.flush();
   await guest(base + "documents", docs, 403);
-  const changed = { ...docs, layout: "modern", series: { ...docs.series, invoice: { prefix: "FV26", first: 8 } } };
-  await owner(base + "documents", { ...changed, layout: "other" }, 422);
-  await owner(base + "documents", { ...changed, series: { ...docs.series, purchase: docs.series.invoice } }, 422);
-  assert.deepEqual((await owner(base + "documents", changed)).documents, changed);
+  const withInvoiceVersion = (series: typeof docs.series, version: number) =>
+    [{ ...series[0], version }, ...series.slice(1)];
+  const edit = { ...docs, layout: "modern", series: [{ ...docs.series[0], template: "FV{YY}{N:5}", first: 8 }, ...docs.series.slice(1)] };
+  await owner(base + "documents", { ...edit, layout: "other" }, 422);
+  await owner(base + "documents", { ...edit, series: [...docs.series, docs.series[0]] }, 422);
+  const changed = { ...edit, series: withInvoiceVersion(edit.series, 2) };
+  assert.deepEqual((await owner(base + "documents", edit)).documents, changed);
   assert.deepEqual((await owner(other + "book")).documents, docs);
   const declaration = { regime: "tax-records", expenseMethod: "actual" };
   await guest(base + "registration", { type: "trade" }, 403);
@@ -724,31 +744,31 @@ integration("MariaDB subject isolation, membership changes, exact postings and r
   await owner(base + "files", { source: null, upload: { name: "bad.zip", base64: "YWJj" } }, 422);
   const uploaded = await owner(base + "files", template);
   const templateId = uploaded.files[0].id;
-  const renderPath = "templates/" + templateId + "/render?invoice=" + encodeURIComponent(state.book.invoices[0].id);
   await owner(other + "files/" + templateId, undefined, 404);
-  await owner(other + renderPath, undefined, 404);
   await owner(other + "documents", { ...docs, templateId }, 422);
-  const preview = await guest(base + renderPath);
-  assert.match(preview.body, /121,00 Kč/);
-  assert.match(preview.css, /border-radius/);
-  assert.equal((await owner(base + "documents", { ...changed, templateId })).documents.templateId, templateId);
-  const previewPath = "templates/" + templateId + "/preview";
-  const example = { issuer: company, sale: { ...sale, number: "EXAMPLE-004", unitNet: "125" } };
-  await guest(base + previewPath, example, 403);
+  const example = { invoice: state.book.invoices[0] };
+  const previewPath = "templates/" + templateId + "/preview.html";
+  await guest(other + "templates/classic/preview.html", example, 403);
   await owner(other + previewPath, example, 404);
-  await owner(base + previewPath, { ...example, sale: { ...sale, unitNet: "-1" } }, 422);
+  await owner(other + "templates/" + templateId + "/preview.pdf", example, 404);
+  await owner(base + previewPath, { ...example, remaining: "-1" }, 422);
   const sample = await owner(base + previewPath, example);
-  assert.match(sample.body, /EXAMPLE-004/);
-  assert.match(sample.body, /151,25/);
+  assert.match(sample, /121,00/);
+  assert.match(sample, /href="style.css"/);
+  assert.equal((await owner(base + "documents", { ...changed, templateId })).documents.templateId, templateId);
+  const preview = await guest(base + previewPath, example);
+  assert.match(preview, /121,00/);
   assert.equal((await owner(base + "book")).book.invoices.length, 1);
-  const seriesChange = await owner(base + "documents", { series: docs.series });
+  await owner(base + "documents", { series: docs.series }, 409);
+  const seriesChange = await owner(base + "documents", { series: withInvoiceVersion(docs.series, 2) });
   assert.equal(seriesChange.documents.templateId, templateId);
   const builtIn = await owner(base + "documents", { layout: "classic" });
-  assert.deepEqual(builtIn.documents, docs);
+  assert.deepEqual(builtIn.documents, { ...docs, series: withInvoiceVersion(docs.series, 3) });
   await owner(base + "documents", { layout: "modern", templateId });
-  const changedSeries = await owner(base + "documents", { series: changed.series });
-  assert.deepEqual(changedSeries.documents, { ...changed, templateId });
-  assert.deepEqual((await owner(base + "documents", { layout: "modern" })).documents, changed);
+  const changedSeries = await owner(base + "documents", { series: withInvoiceVersion(changed.series, 3) });
+  const latest = { ...changed, series: withInvoiceVersion(changed.series, 4) };
+  assert.deepEqual(changedSeries.documents, { ...latest, templateId });
+  assert.deepEqual((await owner(base + "documents", { layout: "modern" })).documents, latest);
   const saved = await guest(base + "contacts", { contact });
   const contactId = saved.contacts[0].id;
   const pdf = { name: "příloha.pdf", base64: Buffer.from("%PDF-1.7\n% test\n%%EOF").toString("base64") };
@@ -853,7 +873,7 @@ integration("MariaDB subject isolation, membership changes, exact postings and r
   assert.deepEqual(restored.book.company.periods, twoPeriods);
   const again = await setup(db).client(alice.token)(other + "book");
   assert.deepEqual(again.book.company.periods, resolved.book.company.periods);
-  assert.deepEqual(restored.documents, changed);
+  assert.deepEqual(restored.documents, latest);
   assert.deepEqual(verifyBook.run(restored.book), { invoices: 1, receipts: 2, purchases: 1 });
   const active = setup(db).client(alice.token);
   const supplyId = randomUUID();
@@ -1051,7 +1071,7 @@ integration("collaborative work, stale approvals, agent policy and checkpointed 
   await em.flush();
   const base = "companies/" + id + "/",
     call = owner.request;
-  const contact = { ...sale.buyer, role: "both", ico: "22222222" };
+  const contact = { ...sale.buyer, ico: "22222222" };
   const key = randomUUID();
   const change = { title: "Test", sources: [], operations: [{ id: key, command: { type: "contact", data: contact } }] };
   const start = { type: "start", id: randomUUID(), change };

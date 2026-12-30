@@ -268,9 +268,9 @@ export function Features({ footer, showSection }: { footer: ReactNode; showSecti
               <span>01</span> Propojené doklady
             </div>
             <h2 id="documents-title">
-              Od objednávky <em>po fakturu</em>
+              Od podkladu <em>po fakturu</em>
             </h2>
-            <p>Jedna objednávka, dvě dodávky a dvě faktury. Vyberte doklad a zjistěte, kdo ho vytvořil nebo upravil.</p>
+            <p>Dvě dodávky, dvě faktury a jedna oprava. Vyberte doklad a zjistěte, kdo ho vytvořil nebo upravil.</p>
             <button type="button" className="next" aria-controls="spoluprace" onClick={() => showSection("spoluprace")}>
               <ArrowDown /> Spolupráce s AI
             </button>

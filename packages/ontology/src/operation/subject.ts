@@ -2,8 +2,8 @@ import { z } from "zod";
 import { day, parseContract, requireFact, report } from "../diagnostics.js";
 import type { Book } from "../entity/book.js";
 import { Registration } from "../entity/party.js";
-import { profile } from "../parameters.js";
 import { law } from "../statutes/index.js";
+import { profile } from "../parameters.js";
 import {
   Company,
   NewCompany,
@@ -71,18 +71,24 @@ export const documentRegistration = {
 
 // Documents freeze the trading identity. Annual declarations are kept once, on the subject.
 export function tradingIdentity(company: Company) {
-  const { periods, ...identity } = registerCompany.run(company);
+  const { periods, vatReview, ...identity } = registerCompany.run(company);
   return identity;
 }
 
 const periodRule = "cz.business.periods";
 type History = Pick<NewCompany, "kind" | "periods">;
 
-function checkDates(ctx: z.core.ParsePayload, periods: readonly VatPeriod[]) {
-  periods.forEach((p, index) => {
-    if (index ? p.from <= periods[index - 1].from : p.from !== profile.from)
-      report(ctx, "invalid-period", ["periods", index, "from"], periodRule);
+function checkDates(ctx: z.core.ParsePayload, periods: readonly VatPeriod[], field = "periods") {
+  periods.forEach(({ from }, index) => {
+    const previous = periods[index - 1];
+    if (!previous ? from !== null : from === null || (previous.from !== null && from <= previous.from))
+      report(ctx, "invalid-period", [field, index, "from"], periodRule);
   });
+}
+
+// Only periods overlapping the book year affect annual income-tax choices.
+export function annualVatStatuses(periods: readonly VatPeriod[]) {
+  return periods.filter((_, i) => (periods[i + 1]?.from ?? profile.through) > profile.from).map((p) => p.vatStatus);
 }
 
 // Ordering and one annual regime are constraints of this calendar-year profile.
@@ -102,7 +108,7 @@ function checkHistory(ctx: z.core.ParsePayload<History>) {
   const rules = declarationRequirements.run(
     kind,
     first.regime,
-    periods.map((p) => p.vatStatus),
+    annualVatStatuses(periods),
   );
   if (!rules.expenses && (first.expenseMethod || first.flatTax))
     report(ctx, "invalid-expenses", ["periods", 0, first.expenseMethod ? "expenseMethod" : "flatTax"], periodRule);
@@ -123,6 +129,8 @@ export const businessPeriods = {
     law.flatTax,
     law.flatTaxVat,
     law.identified,
+    law.vatFilingPeriod,
+    law.vatFilingPeriodChange,
   ],
   schema: History,
   run(kind: SubjectKind, periods: readonly SubjectPeriod[]): SubjectPeriod[] {
@@ -171,12 +179,12 @@ export const openBusiness = {
 /** Only pre-0.2 snapshots lack periods. New subjects must declare their settings. */
 export function periodsOf(subject: SubjectSettings): readonly SubjectPeriod[] {
   return subject.periods === undefined
-    ? [{ from: profile.from, regime: "accounting", vatStatus: "payer" }]
+    ? [{ from: null, regime: "accounting", vatStatus: "payer", vatFilingPeriod: "monthly" }]
     : businessPeriods.run(subject.kind ?? "company", subject.periods);
 }
 
 function effectivePeriod<T extends VatPeriod>(periods: readonly T[], date: string) {
-  return periods.reduce((current, p) => (p.from <= date ? p : current));
+  return periods.reduce((current, p) => (p.from !== null && p.from <= date ? p : current));
 }
 
 export function periodAt(subject: SubjectSettings, date: string) {
@@ -184,19 +192,44 @@ export function periodAt(subject: SubjectSettings, date: string) {
   return effectivePeriod(periodsOf(subject), date);
 }
 
+export function needsVatConfirmation(company: Company, date: string) {
+  return !!company.vatReview && !company.vatReview.confirmedFor && periodAt(company, date).from === null;
+}
+
 export function vatHistoryOf(subject: SubjectSettings): VatPeriod[] {
-  return periodsOf(subject).map(({ from, vatStatus }) => ({ from, vatStatus }));
+  return periodsOf(subject).map(({ regime, expenseMethod, flatTax, ...period }) => period);
+}
+
+export function filingPeriodOf(period: VatPeriod) {
+  return period.vatStatus === "identified-person" ? "monthly" : period.vatFilingPeriod;
+}
+
+export function sameVatSettings(a: VatPeriod, b: VatPeriod) {
+  return a.vatStatus === b.vatStatus && a.vatFilingPeriod === b.vatFilingPeriod;
 }
 
 const vatHistoryRule = "cz.business.vat-history";
 const changes = VatHistoryChange.check((ctx) => {
-  const { periods } = ctx.value;
+  const { previous, periods } = ctx.value;
+  checkDates(ctx, previous, "previous");
   checkDates(ctx, periods);
   periods.forEach((p, index) => {
-    if (index && p.vatStatus === periods[index - 1].vatStatus)
+    if (index && sameVatSettings(p, periods[index - 1]))
       report(ctx, "unchanged-vat-status", ["periods", index, "vatStatus"], vatHistoryRule);
   });
 });
+
+// The editor previews the same conflict the server checks against the locked book.
+export function vatHistoryConflict(book: Book, { previous, periods }: VatHistoryChange) {
+  for (const invoice of book.invoices) {
+    if (effectivePeriod(previous, invoice.suppliedOn).vatStatus !== effectivePeriod(periods, invoice.suppliedOn).vatStatus)
+      return { number: invoice.number, date: invoice.suppliedOn };
+  }
+  for (const doc of book.supporting ?? []) {
+    if (doc.direction === "issued" && "taxableOn" in doc && effectivePeriod(periods, doc.taxableOn).vatStatus !== "payer")
+      return { number: doc.number, date: doc.taxableOn };
+  }
+}
 
 /** A declared change takes effect on its first day. Reclassifying an invoiced supply
  * requires a correction workflow outside this profile. Annual choices stay untouched.
@@ -207,34 +240,46 @@ export const updateVatHistory = {
     law.registerPayer,
     law.registerIdentified,
     law.identified,
+    law.vatFilingPeriod,
+    law.vatFilingPeriodChange,
     law.taxPoint,
     law.supply,
     law.vatRecords,
     law.details,
   ],
   schema: changes,
-  run(book: Book, raw: unknown, confirmedDic?: string): Company {
-    const { previous, periods } = parseContract(changes, raw, vatHistoryRule);
+  run(book: Book, raw: unknown, registryDic?: string): Company {
+    const { previous, periods, dic, confirmFor } = parseContract(changes, raw, vatHistoryRule);
     const current = periodsOf(book.company);
     requireFact(
       previous.length === current.length &&
-        previous.every((p, i) => p.from === current[i].from && p.vatStatus === current[i].vatStatus),
+        previous.every((p, i) => p.from === current[i].from && sameVatSettings(p, current[i])),
       "stale-vat-history",
     );
-    for (const invoice of book.invoices) {
-      requireFact(
-        effectivePeriod(current, invoice.suppliedOn).vatStatus ===
-          effectivePeriod(periods, invoice.suppliedOn).vatStatus,
-        "invoiced-vat-status",
-      );
+    requireFact(!vatHistoryConflict(book, { previous, periods }), "invoiced-vat-status");
+    const { company } = book;
+    let review = company.vatReview;
+    if (confirmFor === "opening") {
+      requireFact(review, "stale-vat-history");
+      review = undefined;
+    } else if (confirmFor) {
+      requireFact(review && needsVatConfirmation(company, confirmFor), "stale-vat-history");
+      requireFact(effectivePeriod(periods, confirmFor).from === null, "invalid-period");
+      review = { ...review, confirmedFor: confirmFor };
+    } else if (!sameVatSettings(current[0], periods[0])) {
+      // Editing the opening row itself replaces the suggestion. Adding a
+      // dated change alone doesn't establish the opening state.
+      review = undefined;
     }
-    for (const doc of book.supporting ?? []) {
-      if (doc.direction === "issued" && "taxableOn" in doc)
-        requireFact(effectivePeriod(periods, doc.taxableOn).vatStatus === "payer", "invoiced-vat-status");
+    if (dic) {
+      requireFact(!company.dic || company.dic === dic, "stale-vat-history");
+      requireFact(periods.some((p) => p.vatStatus !== "non-payer"), "invalid-vat-status");
     }
     const { regime, expenseMethod, flatTax } = current[0];
     const next = periods.map((p) => ({ ...p, regime, expenseMethod, flatTax }));
-    return registerCompany.run({ ...book.company, dic: book.company.dic || confirmedDic || "", periods: next });
+    return registerCompany.run({
+      ...company, dic: company.dic || dic || registryDic || "", periods: next, vatReview: review,
+    });
   },
 } as const;
 
@@ -261,9 +306,8 @@ export const completeDeclaration = {
     requireFact(previous[0].regime === "undecided" || input.expenseMethod || input.flatTax, "missing-declaration");
     return businessPeriods.run(
       "osvc",
-      previous.map(({ from, vatStatus }) => ({
-        from,
-        vatStatus,
+      previous.map((period) => ({
+        ...period,
         regime: input.regime,
         expenseMethod: input.expenseMethod,
         flatTax: input.flatTax,

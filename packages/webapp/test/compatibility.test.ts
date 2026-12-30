@@ -36,8 +36,19 @@ const defaults = {
   rate: 21, precision: "koruna", kind: "service", quantity: 1, description: "Služba",
 } as const;
 
-test("Insert sequence and unsaved draft on 26 December 2026", () => {
-  assert.equal(invoiceDefaults(["270100014", "270400001", "260100014"], "2026-12-26", "2701", 14).number, "270100015");
+test("POHODA leaves the series in place after manual overrides and leaves a collision blank", () => {
+  const saved = Array.from({ length: 14 }, (_, i) => String(270100001 + i));
+  const next = () => invoiceDefaults(saved, "2026-12-26", "2701", 14).number;
+  assert.equal(next(), "270100015");
+  saved.push("ZKTEST77");
+  assert.equal(next(), "270100015");
+  saved.push("270100016");
+  assert.equal(next(), "270100015");
+  saved.push("270100015");
+  assert.equal(next(), "");
+});
+
+test("Unsaved draft on 26 December 2026", () => {
   const invoice = issue.run(book, { ...defaults, precision: "haler", unitNet: "100.50", number: "270100015",
     suppliedOn: "2026-12-26", issuedOn: "2026-12-26", dueOn: "2027-01-09" });
   assert.equal(invoice.tax.vat, "21.11");

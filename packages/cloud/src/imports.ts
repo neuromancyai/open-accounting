@@ -1,8 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { InferEntity } from "@mikro-orm/core";
 import { SaxesParser } from "saxes";
 import { z } from "zod";
 import { ChangeSet, parseContract, requiredText, type Observation } from "@open-accounting/ontology";
-import { check, lock, FileRow, Membership, EvidenceRow, type Account, type Database, type EM } from "./db.js";
+import {
+  check,
+  lock,
+  FileRow,
+  Membership,
+  EvidenceRow,
+  removedEvidence,
+  type Account,
+  type Database,
+  type EM,
+} from "./db.js";
 import { permission } from "./work.js";
 import { ChunkRow, JobRow, WorkRow, saveRevision, direct } from "./workTables.js";
 import type { ImportView, Actor } from "./api.js";
@@ -31,7 +42,11 @@ const command = z.discriminatedUnion("type", [
 ]);
 export async function jobs(em: EM, account: Account, subject: string) {
   await permission(em, account, subject);
-  return (await em.find(JobRow, { subject }, { orderBy: { modified: "desc" }, limit: 50 })).map((j) => j.progress);
+  const rows = await em.find(JobRow, { subject }, { orderBy: { modified: "desc" }, limit: 50 });
+  const removed = rows.some((row) => row.file) ? await removedEvidence(em, subject) : undefined;
+  return rows.map<ImportView>(({ file, progress }) =>
+    file && removed?.files.has(file) ? { ...progress, sourceRemoved: true } : progress,
+  );
 }
 export function queue(em: EM, account: Account, subject: string, input: unknown) {
   const data = parseContract(command, input);
@@ -45,6 +60,7 @@ export function queue(em: EM, account: Account, subject: string, input: unknown)
       if (data.type === "source") {
         const entry = await tx.findOne(EvidenceRow, { subject, request: data.document });
         check(entry?.action.type === "upload", 422, "document-link");
+        check(!(await removedEvidence(tx, subject)).files.has(entry.action.file.id), 422, "document-link");
         name = parseContract(filename, entry.action.file.name);
         size = entry.action.file.size;
         file = entry.action.file.id;
@@ -129,6 +145,11 @@ function decodeLine(line: string): Candidate {
     if (line.length > 65536) return { error: "row-size" };
     const { key, change } = jsonLine.parse(JSON.parse(line));
     if (!change.operations.length) return { error: "empty-work" };
+    for (const { command } of change.operations) {
+      if (command.type !== "contact") continue;
+      if (!command.id && !command.data.ico) return { error: "invalid-ico" };
+      if (command.data.registry || command.data.economicSubjectId) return { error: "invalid-row" };
+    }
     return { key: "json:" + key, change, fingerprint: sha(JSON.stringify(change)) };
   } catch {
     return { error: "invalid-row" };
@@ -251,6 +272,7 @@ export async function original(em: EM, account: Account, subject: string, id: st
   await permission(em, account, subject);
   const job = await em.findOne(JobRow, { id, subject });
   check(job && job.progress.loaded === job.progress.size, 404, "not-found");
+  if (job.file) check(!(await removedEvidence(em, subject)).files.has(job.file), 404, "not-found");
   const iterator = parts(db, { ...job, file: job.file ?? null, lease: "" });
   return new Response(
     new ReadableStream<Uint8Array>({
@@ -272,7 +294,16 @@ export async function original(em: EM, account: Account, subject: string, id: st
     },
   );
 }
-async function claim(db: Database): Promise<Job | undefined> {
+// A source can disappear after queueing or between batches. Keep completed import history intact.
+async function cancelIfRemoved(tx: EM, job: InferEntity<typeof JobRow>) {
+  if (!job.file || !(await removedEvidence(tx, job.subject)).files.has(job.file)) return false;
+  job.phase = "cancelled";
+  job.progress = { ...job.progress, phase: job.phase };
+  job.lease = null;
+  job.modified = Date.now();
+  return true;
+}
+async function claim(db: Database): Promise<Job | "cancelled" | undefined> {
   return db.em.fork().transactional(async (tx) => {
     const job = await tx.findOne(
       JobRow,
@@ -280,6 +311,7 @@ async function claim(db: Database): Promise<Job | undefined> {
       { ...lock, orderBy: { modified: "asc" } },
     );
     if (!job) return;
+    if (await cancelIfRemoved(tx, job)) return "cancelled" as const;
     const lease = randomUUID();
     job.phase = "running";
     job.modified = Date.now();
@@ -299,7 +331,7 @@ async function checkpoint(db: Database, job: Job, rows: Candidate[], end?: "done
   return db.em.fork().transactional(async (tx) => {
     const grant = await tx.findOne(Membership, { subject: job.subject, user: job.account }, lock);
     const current = await tx.findOne(JobRow, { id: job.id, lease: job.lease, phase: "running" }, lock);
-    if (!current) return false;
+    if (!current || (await cancelIfRemoved(tx, current))) return false;
     const p = { ...current.progress, problems: [...current.progress.problems] };
     if (!grant || grant.role === "reader") {
       rows = [];
@@ -361,6 +393,7 @@ async function checkpoint(db: Database, job: Job, rows: Candidate[], end?: "done
 export async function runImport(db: Database) {
   const job = await claim(db);
   if (!job) return false;
+  if (job === "cancelled") return true;
   try {
     const pending: Candidate[] = [];
     let index = 0;

@@ -7,8 +7,12 @@ import {
 
 // Keep OS error text, account details and credential payloads out of diagnostics.
 export class PasskeyFailure extends Error {
+  readonly incompleteVerification: boolean;
+
   constructor(error: unknown, operation: "create" | "authenticate") {
-    super(describe(error instanceof Error ? error.name : "", operation));
+    const name = error instanceof Error ? error.name : "";
+    super(describe(name, operation));
+    this.incompleteVerification = operation === "authenticate" && name === "NotAllowedError";
   }
 }
 

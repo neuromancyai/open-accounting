@@ -1,6 +1,7 @@
 import { createTheme } from "@mui/material/styles";
 
 export const border = "1px solid #e4e8f1";
+export const tableHeaderBackground = "#f7f8fb";
 export const compact = "@media (max-height: 735px), (max-width: 1150px)";
 const primary = "#5549d6";
 const secondaryText = "#627089";
@@ -52,7 +53,7 @@ export const theme = createTheme({
           borderColor: "#e7eaf2",
           "&.empty": { color: secondaryText, padding: 35, textAlign: "center" },
         },
-        head: { fontSize: 12.5, color: "#5e6b83", fontWeight: 600, background: "#f7f8fb", lineHeight: 1.4 },
+        head: { fontSize: 12.5, color: "#5e6b83", fontWeight: 600, background: tableHeaderBackground, lineHeight: 1.4 },
       },
     },
     MuiPaper: { styleOverrides: { outlined: { borderRadius: 11 } } },

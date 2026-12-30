@@ -2,7 +2,7 @@ import { z } from "zod";
 import { parseContract } from "@open-accounting/ontology";
 import type { Actor, TaskSnapshot, TaskBucket, TaskList } from "./api.js";
 import type { Account, EM } from "./db.js";
-import { normalizeAssignees } from "./tasks.js";
+import { filterTaskSources, normalizeAssignees } from "./tasks.js";
 import { permission } from "./work.js";
 
 const actorKey = z.string().regex(/^(user|agent|import):[A-Za-z0-9_-]{1,64}$/);
@@ -120,6 +120,7 @@ export async function listTasks(
       description: description ?? "",
       comments: Number(comments),
     }));
+    await filterTaskSources(tx, subject, rows);
     return { rows, count, counts, ...choices };
   });
 }

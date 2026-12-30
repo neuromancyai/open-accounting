@@ -22,7 +22,9 @@ function initial(): WorkState {
         dic: "CZ11111111",
         seat: "Jihlava",
         registry: "Živnostenský rejstřík",
-        periods: [{ from: "2026-01-01", regime: "tax-records", vatStatus: "payer", expenseMethod: "actual" }],
+        periods: [
+          { from: null, regime: "tax-records", vatStatus: "payer", vatFilingPeriod: "monthly", expenseMethod: "actual" },
+        ],
       }),
       invoices: [],
       receipts: [],
@@ -116,6 +118,13 @@ test("financial work records one regular link alongside the document, without cr
   }
   const invoice = source({ kind: "invoice", buyer: party.ico, number: common.number });
   run(invoice, issue);
+  const disputed = { ...invoice, unresolved: ["/amount"] };
+  assert.deepEqual(evidenceDirections(disputed, initial().book.company), []);
+  assert.throws(() => run(disputed, issue), { code: "recognition-unresolved" });
+  const state = initial();
+  state.evidence.documents.push(disputed);
+  const draft = simulate.run(state, { ...plan(), sources: [evidenceId] }, "user", 15);
+  assert.deepEqual(draft.preview.sources, [disputed]);
   run(source({ kind: "advance" }), advance);
   run(source({ kind: "receipt" }), receipt);
   const invalid: EvidenceDocument[] = [

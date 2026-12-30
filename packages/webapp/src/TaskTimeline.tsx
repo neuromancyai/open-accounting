@@ -77,11 +77,13 @@ export const proposalSize = (work: WorkHeader) =>
 
 export const TaskTimeline = memo(function TaskTimeline({
   entries,
+  sources,
   root,
   title,
   evidence,
 }: {
   entries: TaskEntry[];
+  sources: string[];
   root: string;
   title: string;
   evidence?: EvidenceState;
@@ -113,10 +115,12 @@ export const TaskTimeline = memo(function TaskTimeline({
               {text && (type !== "open" || text !== title) && <p>{text}</p>}
               {entry.sources?.map((source) => {
                 const doc = evidence?.documents.find((d) => d.id === source);
+                if (!sources.includes(source) || doc?.status === "archived") return <p key={source}>Odstraněný podklad</p>;
+                if (!doc || !evidence) return null;
                 return (
                   <Link key={source} to={root + "/inbox/" + source}>
                     <File />
-                    {doc && evidence ? docLabel(doc, evidence) : "Podklad · " + source.slice(0, 8)}
+                    {docLabel(doc, evidence)}
                   </Link>
                 );
               })}

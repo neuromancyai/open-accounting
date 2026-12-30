@@ -2,11 +2,44 @@ import { parseContract, requireFact } from "../diagnostics.js";
 import { law } from "../statutes/index.js";
 import { domesticSaleTax, invoicePayable, supplyTiming } from "../statutes/2004-235.js";
 import { minor, czk } from "../entity/money.js";
-import { documentRegistration, periodAt, tradingIdentity } from "./subject.js";
+import { documentRegistration, needsVatConfirmation, periodAt, tradingIdentity } from "./subject.js";
 import { post } from "./post.js";
+import type { VatStatus } from "../entity/subject.js";
 import type { Book } from "../entity/book.js";
 import type { Line, Account } from "../entity/journal.js";
-import { ItemizedSale, SingleSale, Sale, type SaleItem, type Invoice } from "../entity/invoice.js";
+import { InvoiceDetails, ItemizedSale, SingleSale, Sale, type SaleItem, type SaleRate, type Invoice } from "../entity/invoice.js";
+import { invoiceLineRate, invoiceTaxTotal } from "./invoiceTax.js";
+import { documentNumberTaken } from "./document.js";
+
+// The editor can price the lines before the buyer and the rest of the header are complete.
+export function saleAmounts(
+  input: readonly (SaleItem & { rate?: SaleRate })[],
+  rate: Sale["rate"],
+  suppliedOn: string,
+  precision: Sale["precision"],
+  vatStatus: VatStatus,
+) {
+  const items = input.map((item) => {
+    const { kind, quantity, description, productCode, unit } = item;
+    const lineRate = invoiceLineRate(rate, item.rate);
+    requireFact(Number.isSafeInteger(quantity) && quantity > 0, "invalid-quantity", "quantity");
+    const price = minor(item.unitNet);
+    const tax = domesticSaleTax.run(vatStatus, czk(price * BigInt(quantity)), lineRate, suppliedOn);
+    return {
+      kind,
+      quantity,
+      description,
+      unitNet: czk(price),
+      tax,
+      ...(productCode && { productCode }),
+      ...(unit && { unit }),
+      ...(rate === "mixed" && { rate: lineRate }),
+    };
+  });
+  const tax = invoiceTaxTotal(rate, items.map((item) => item.tax));
+  const { total, difference } = invoicePayable.run(tax.gross, precision);
+  return { items, tax, total, difference };
+}
 
 export const issue = {
   id: "cz.sale.issue",
@@ -21,13 +54,9 @@ export const issue = {
       "cz.sale.issue",
     );
     const { buyer, number } = sale;
-    requireFact(
-      !book.invoices.some((i) => i.number === number) &&
-        !book.supporting?.some((d) => d.direction === "issued" && d.number === number),
-      "duplicate-invoice",
-      "number",
-    );
+    requireFact(!documentNumberTaken(book, "issued", "invoice", sale), "duplicate-invoice", "number");
     const { suppliedOn, issuedOn } = sale;
+    requireFact(!needsVatConfirmation(book.company, suppliedOn), "vat-confirmation-required");
     const { vatStatus } = periodAt(book.company, suppliedOn);
     if (vatStatus === "payer") supplyTiming.run(suppliedOn, issuedOn);
     else requireFact(issuedOn >= suppliedOn, "advance-not-supported", "issuedOn");
@@ -35,26 +64,14 @@ export const issue = {
     requireFact(dueOn >= issuedOn, "due-before-issue", "dueOn");
     const { rate, precision = "haler" } = sale;
     const input = "items" in sale ? sale.items : [sale];
+    const { items, tax, total, difference } = saleAmounts(input, rate, suppliedOn, precision, vatStatus);
     const groups = new Map<SaleItem["kind"], { net: bigint; vat: bigint }>();
-    let net = 0n,
-      vat = 0n;
-    const items = input.map((item) => {
-      const kind = item?.kind;
-      const quantity = item.quantity;
-      requireFact(!("rate" in item) || item.rate === rate, "unsupported-rate");
-      const description = item.description;
-      const unit = minor(item.unitNet);
-      const tax = domesticSaleTax.run(vatStatus, czk(unit * BigInt(quantity)), rate, suppliedOn);
+    for (const { kind, tax } of items) {
       const group = groups.get(kind) ?? { net: 0n, vat: 0n };
       group.net += minor(tax.net);
       group.vat += minor(tax.vat);
       groups.set(kind, group);
-      net += minor(tax.net);
-      vat += minor(tax.vat);
-      return { kind, quantity, description, unitNet: czk(unit), tax };
-    });
-    const tax = { ...items[0].tax, net: czk(net), vat: czk(vat), gross: czk(net + vat) };
-    const { total, difference } = invoicePayable.run(tax.gross, precision);
+    }
     const id = `invoice/${number}`;
     const lines: Line[] = [{ accountId: "receivable", side: "debit", amount: tax.gross }];
     for (const [kind, group] of groups) {
@@ -72,8 +89,7 @@ export const issue = {
     return {
       id,
       number,
-      ...(sale.variableSymbol !== undefined && { variableSymbol: sale.variableSymbol }),
-      ...(sale.bankAccount && { bankAccount: sale.bankAccount }),
+      ...InvoiceDetails.parse(sale),
       buyer,
       issuer,
       suppliedOn,
@@ -84,7 +100,7 @@ export const issue = {
       tax,
       precision,
       claim: { id: `claim/${number}`, invoiceId: id, original: total },
-      entry: post.run(id, suppliedOn, lines),
+      entry: post.run(id, sale.accountingDate ?? suppliedOn, lines),
     };
   },
 } as const;

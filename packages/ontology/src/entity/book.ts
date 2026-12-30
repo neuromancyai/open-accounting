@@ -10,6 +10,8 @@ export const Book = z.object({
   supporting: z.array(SupportingDocument).readonly().optional(),
   advances: z.array(Advance).readonly().optional(),
   invoices: z.array(Invoice).readonly(),
+  // Preserve save order across invoices, advances and supporting documents.
+  issuedRecordOrder: z.array(z.string()).readonly().optional(),
   receipts: z.array(Settlement).readonly(),
 });
 export type Book = z.infer<typeof Book>;

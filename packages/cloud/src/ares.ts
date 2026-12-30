@@ -1,4 +1,5 @@
-import { Ico, type Company, type Registration, type SubjectKind } from "@open-accounting/ontology";
+import { Ico, type Company, type ContactRegistry, type Registration, type SubjectKind } from "@open-accounting/ontology";
+import { z } from "zod";
 import { check, HttpError } from "./db.js";
 import type { RegistrySearch } from "./api.js";
 
@@ -11,19 +12,80 @@ export type RegistrySuggestion = Pick<Company, "name" | "ico" | "seat"> & {
 export type RegistryResults = { matches: RegistrySuggestion[]; total: number; next: number | null };
 export type CompanyLookup = (ico: string) => Promise<RegistrySuggestion>;
 export type CompanySearch = (filter: RegistrySearch) => Promise<RegistryResults>;
+export type AresContact = NonNullable<ContactRegistry["ares"]>;
 
-const base = "https://ares.gov.cz/ekonomicke-subjekty-v-be/rest/ekonomicke-subjekty/";
+const base = "https://ares.gov.cz/ekonomicke-subjekty-v-be/rest/ekonomicke-subjekty";
 const pageSize = 5;
 type AresData = {
   ico?: unknown;
   obchodniJmeno?: unknown;
-  sidlo?: { textovaAdresa?: unknown };
+  sidlo?: {
+    textovaAdresa?: unknown;
+    nazevUlice?: string;
+    cisloDoAdresy?: string;
+    cisloDomovni?: number;
+    cisloOrientacni?: number;
+    cisloOrientacniPismeno?: string;
+    nazevObce?: string;
+    psc?: number;
+    pscTxt?: string;
+    kodStatu?: string;
+    kodAdresnihoMista?: number;
+  };
+  adresaDorucovaci?: { radekAdresy1?: string; radekAdresy2?: string; radekAdresy3?: string };
   dic?: unknown;
+  dicSkDph?: string;
   pravniForma?: string;
+  financniUrad?: string;
+  datumVzniku?: string;
   datumZaniku?: string;
-  seznamRegistraci?: { stavZdrojeVr?: string; stavZdrojeRzp?: string };
+  datumAktualizace?: string;
+  czNace?: string[];
+  seznamRegistraci?: { stavZdrojeVr?: string; stavZdrojeRzp?: string; stavZdrojeRos?: string };
   dalsiUdaje?: { datovyZdroj?: string; spisovaZnacka?: string }[];
 };
+
+function address(seat: AresData["sidlo"]): AresContact["address"] {
+  if (!seat) return;
+  const orient = seat.cisloOrientacni == null ? "" : seat.cisloOrientacni + (seat.cisloOrientacniPismeno ?? "");
+  const number = [seat.cisloDomovni, orient].filter(Boolean).join("/");
+  const result = {
+    street: seat.nazevUlice,
+    houseNumber: seat.cisloDoAdresy || number || undefined,
+    city: seat.nazevObce,
+    postalCode: seat.pscTxt || seat.psc?.toString(),
+    country: seat.kodStatu,
+    addressId: seat.kodAdresnihoMista,
+  };
+  return Object.values(result).some(Boolean) ? result : undefined;
+}
+
+// Only import public ROS contacts belonging to this IČO. A missing ROS response
+// is different from a current record with no listed data boxes.
+const rosValue = z.object({ platnostUdajeRos: z.string().optional() });
+const rosRecord = z.object({
+  ico: z.string(),
+  stavSubjektu: z.string(),
+  kontaktniUdaje: rosValue.extend({ email: z.string().optional() }).optional(),
+  datoveSchranky: z.array(rosValue.extend({ identifikatorDs: z.string() })).optional(),
+});
+const ros = z.object({ zaznamy: z.array(rosRecord) });
+
+function rosContacts(ico: string, data: unknown): Pick<AresContact, "email" | "dataBoxes"> {
+  const records = ros.safeParse(data).data?.zaznamy.filter((r) => r.ico === ico && r.stavSubjektu === "AKTIVNI");
+  if (!records?.length) return {};
+  const boxes = new Set<string>();
+  let email: string | undefined;
+  for (const { kontaktniUdaje, datoveSchranky } of records) {
+    if (kontaktniUdaje?.email && kontaktniUdaje.platnostUdajeRos !== "nespravny")
+      email ??= z.email().max(254).safeParse(kontaktniUdaje.email.trim()).data;
+    for (const box of datoveSchranky ?? []) {
+      if (box.platnostUdajeRos !== "nespravny" && /^[a-z0-9]{7}$/i.test(box.identifikatorDs))
+        boxes.add(box.identifikatorDs);
+    }
+  }
+  return { dataBoxes: [...boxes].sort(), email };
+}
 
 // Supported Czech business forms from ČSÚ FORMA https://apl2.czso.cz/iSMS/cisdet.jsp?kodcis=56
 function businessKind(form: string | undefined): RegistrySuggestion["kind"] {
@@ -103,17 +165,44 @@ export function createAresClient(request: typeof fetch = fetch) {
       active--;
     }
   }
-  const lookup: CompanyLookup = async (ico) => {
+  async function read(ico: string) {
     check(Ico.safeParse(ico).success, 400, "invalid-ico");
-    const result = suggestion(await send(ico));
+    const data = (await send("/" + ico)) as AresData;
+    const result = suggestion(data);
     check(result.ico === ico, 502, "ares-incomplete");
-    return result;
-  };
+    return { data, result };
+  }
+  const lookup: CompanyLookup = async (ico) => (await read(ico)).result;
+  async function contact(ico: string): Promise<AresContact> {
+    const { data, result } = await read(ico);
+    const delivery = data.adresaDorucovaci;
+    const rosData =
+      data.seznamRegistraci?.stavZdrojeRos === "NEEXISTUJICI"
+        ? undefined
+        : await send("-ros/" + ico).catch((error) => {
+            if (error instanceof HttpError && error.status === 404) return undefined;
+            throw error;
+          });
+    return {
+      ...result,
+      legalForm: data.pravniForma,
+      vatGroupDic: data.dicSkDph,
+      foundedOn: data.datumVzniku,
+      endedOn: data.datumZaniku,
+      updatedOn: data.datumAktualizace,
+      taxOffice: data.financniUrad,
+      activities: data.czNace,
+      address: address(data.sidlo),
+      deliveryAddress:
+        [delivery?.radekAdresy1, delivery?.radekAdresy2, delivery?.radekAdresy3].filter(Boolean).join(", ") || undefined,
+      ...rosContacts(ico, rosData),
+    };
+  }
   const search: CompanySearch = async ({ name, start }) => {
     const term = name.trim().replace(/\s+/gu, " ");
     check(term.length >= 3 && term.length <= 160 && /[\p{L}\p{N}]/u.test(term), 400, "ares-refine");
     check(Number.isSafeInteger(start) && start >= 0 && start <= 995, 400, "invalid-request");
-    const result = (await send("vyhledat", { obchodniJmeno: term, start, pocet: pageSize })) as {
+    const result = (await send("/vyhledat", { obchodniJmeno: term, start, pocet: pageSize })) as {
       pocetCelkem?: number;
       ekonomickeSubjekty?: unknown[];
     };
@@ -125,7 +214,7 @@ export function createAresClient(request: typeof fetch = fetch) {
     const next = start + pageSize;
     return { matches, total, next: next < total && next <= 995 ? next : null };
   };
-  return { lookup, search };
+  return { lookup, search, contact };
 }
 
 export const createAresLookup = (request?: typeof fetch) => createAresClient(request).lookup;

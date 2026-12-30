@@ -1,10 +1,16 @@
 import { editTask, readTask, taskMembers } from "./tasks.js";
+import { contactHistory, commentContact } from "./contactHistory.js";
+import { loadSeriesHistory } from "./numberSeriesHistory.js";
+import { createEconomicRegistry } from "./contactRegistry.js";
+import { createVatLookup, type VatLookup } from "./vatRegistry.js";
+import { InitialSubject } from "./onboarding.js";
 import { listTasks } from "./taskList.js";
 import { library } from "./library.js";
 import { retryRecognition } from "./recognition.js";
 import { jobs, original, queue } from "./imports.js";
 import {
   getWork,
+  permission,
   listWork,
   changeWork,
   agents,
@@ -30,6 +36,8 @@ import {
   receive,
   issue,
   recordAdvance,
+  defaultSeries,
+  NumberSeries,
   catalog,
   ContractError,
   ontology,
@@ -42,12 +50,12 @@ import {
 import {
   apply,
   putContact,
+  deleteContact,
   evidence,
   changeEvidence,
   attach,
   fetchFile,
-  previewTemplate,
-  previewExample,
+  templateFile,
   check,
   createSubject,
   declare,
@@ -58,13 +66,15 @@ import {
   HttpError,
   AuthSession,
   session,
+  subjectAccess,
   workspace,
   type Database,
 } from "./db.js";
 import { Auth, digest, emailAddress, hour, identify, lifetime, minute, type Browser } from "./auth.js";
 import { createAresClient, type CompanyLookup, type CompanySearch } from "./ares.js";
 import { createPublicStats } from "./stats.js";
-import { starterZip } from "./templates.js";
+import { templateZip } from "@open-accounting/render";
+import { assetPrefix, createTemplatePreviews, previewFormat, previewPath } from "./template-preview.js";
 import type { Mutation } from "./api.js";
 import type { SendMail } from "./mail.js";
 export type { RegistrySuggestion, RegistryResults } from "./ares.js";
@@ -111,30 +121,48 @@ const entities = {
   Ico: z.toJSONSchema(Ico),
   Dic: z.toJSONSchema(Dic),
   SubjectIdentity: z.toJSONSchema(identifySubject.schema),
+  InitialSubject: z.toJSONSchema(InitialSubject),
   NewCompany: z.toJSONSchema(openBusiness.schema),
   VatHistoryChange: z.toJSONSchema(updateVatHistory.schema),
 };
 const staticRoot = new URL("../../../webapp/dist/site/", import.meta.url);
-type Config = { db: Database; origin: string; send: SendMail; lookup?: CompanyLookup; search?: CompanySearch };
+type Config = {
+  db: Database;
+  origin: string;
+  send: SendMail;
+  lookup?: CompanyLookup;
+  search?: CompanySearch;
+  vatLookup?: VatLookup;
+};
 // Only browser routes get the app shell. API errors, missing assets and private files stay 404s.
 function webPath(pathname: string) {
-  return /^\/(?:sign-in|sign-up|recover|security|laws)?\/?$/.test(pathname) || /^\/subjects(?:\/|$)/.test(pathname);
+  return /^\/(?:sign-in|sign-up|recover|security)?\/?$/.test(pathname) || /^\/subjects(?:\/|$)/.test(pathname);
 }
 
-export function createApp({ db, origin, send, lookup, search }: Config) {
+export function createApp({ db, origin, send, lookup, search, vatLookup = createVatLookup() }: Config) {
   const ares = createAresClient();
+  const registry = createEconomicRegistry(db, lookup ?? ares.contact, search ?? ares.search, vatLookup);
   const url = new URL(origin);
   check(
     url.origin === origin && (url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "localhost")),
     500,
     "invalid-origin",
   );
-  const auth = new Auth(origin, send);
   const stats = createPublicStats();
+  const previews = createTemplatePreviews(origin);
+  const auth = new Auth(origin, send, stats.invalidate);
   const secure = url.protocol === "https:";
   const limit = bounded();
   const app = new Elysia({ adapter: node() })
-    .onError(({ error, code, set }) => {
+    .onError(({ error, code, set, request }) => {
+      if (request.headers.get("sec-fetch-dest") === "iframe" && previewFormat(new URL(request.url).pathname) === "html") {
+        const busy = error instanceof HttpError && error.status === 503;
+        const message = busy ? "Vytváří se jiný náhled. Zkuste to za chvíli." : "Náhled se nepodařilo vytvořit. Zkontrolujte údaje a šablonu.";
+        return new Response(message, {
+          status: error instanceof HttpError ? error.status : error instanceof ContractError ? 422 : 400,
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+        });
+      }
       if (error instanceof ContractError) {
         const status = error.malformed ? 400 : 422;
         return Response.json(
@@ -177,23 +205,29 @@ export function createApp({ db, origin, send, lookup, search }: Config) {
         return Response.redirect(origin + pathname + search, 302);
       }
       const from = request.headers.get("origin");
-      check(host === url.host && (!from || from === origin), 403, "invalid-origin");
+      const path = new URL(request.url).pathname;
+      check(host === url.host, 403, "invalid-origin");
+      // Only signed theme resources can load without a session from a sandboxed frame.
+      if (request.method === "GET" && path.startsWith(assetPrefix)) {
+        const [token, ...parts] = path.slice(assetPrefix.length).split("/");
+        return previews.asset(db.em.fork(), token, parts.join("/"));
+      }
+      // A form targeted at an iframe cannot set our custom JSON request headers.
+      const contentType = request.headers.get("content-type")?.split(";")[0];
+      const length = Number(request.headers.get("content-length") ?? NaN);
+      const preview = previewFormat(path);
+      if (request.method === "POST" && preview === "html" && contentType === "application/x-www-form-urlencoded") {
+        const sameOriginFrame = request.headers.get("sec-fetch-site") === "same-origin" &&
+          request.headers.get("sec-fetch-dest") === "iframe";
+        check(from === origin || (from === "null" && sameOriginFrame), 403, "invalid-origin");
+        check(length <= 1024 * 1024, 413, "body-too-large");
+        return;
+      }
+      check(!from || from === origin, 403, "invalid-origin");
       if (request.method === "POST") {
-        const upload = /^\/api\/companies\/[^/]+\/(files|intake|commands-with-pdf|imports)$/.test(
-          new URL(request.url).pathname,
-        );
-        check(
-          request.headers.get("x-accounting") === "1" &&
-            request.headers.get("content-type")?.split(";")[0] === "application/json",
-          415,
-          "json-required",
-        );
-        check(
-          request.headers.has("content-length") &&
-            Number(request.headers.get("content-length")) <= (upload ? 7_100_000 : 65_536),
-          413,
-          "body-too-large",
-        );
+        const upload = /^\/api\/companies\/[^/]+\/(files|intake|commands-with-pdf|imports)$/.test(path);
+        check(request.headers.get("x-accounting") === "1" && contentType === "application/json", 415, "json-required");
+        check(length <= (upload ? 7_100_000 : preview ? 512 * 1024 : 65_536), 413, "body-too-large");
       }
     })
     .derive(({ request, set }) => {
@@ -229,7 +263,7 @@ export function createApp({ db, origin, send, lookup, search }: Config) {
       const nonce = randomBytes(18).toString("base64");
 
       set.headers["content-security-policy"] =
-        `default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
+        `default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'nonce-${nonce}'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
       return new Response((await readFile(new URL("index.html", staticRoot), "utf8")).replace("APP_NONCE", nonce), {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
@@ -240,7 +274,8 @@ export function createApp({ db, origin, send, lookup, search }: Config) {
       });
     })
     .get("/assets/:name", async ({ params }) => {
-      check(/^[\w-]+\.(js|css)$/.test(params.name), 404, "not-found");
+      // Vite can preserve dots in chunk names such as index.esm-<hash>.js.
+      check(/^[\w-]+(?:\.[\w-]+)*\.(js|css)$/.test(params.name), 404, "not-found");
       const contentType = params.name.endsWith(".js") ? "text/javascript" : "text/css";
       return new Response(
         await readFile(new URL("assets/" + params.name, staticRoot)).catch(() => {
@@ -300,23 +335,34 @@ export function createApp({ db, origin, send, lookup, search }: Config) {
       async ({ actor, body }) => {
         const user = await actor();
         limit("ares-search:" + user.id, 30, minute);
-        return (search ?? ares.search)(body);
+        return body.contact ? registry.byName(body) : (search ?? ares.search)(body);
       },
       {
         body: t.Object({
           name: t.String({ minLength: 3, maxLength: 160 }),
           start: t.Integer({ minimum: 0, maximum: 995 }),
+          contact: t.Optional(t.Boolean()),
         }),
       },
     )
     // Parse in the service so Zod issue paths and rule identifiers survive the HTTP boundary.
-    .post("/api/onboarding", async ({ em, actor, body }) => onboard(em, await actor(), body, lookup ?? ares.lookup))
+    .post("/api/onboarding", async ({ em, actor, body }) =>
+      onboard(em, await actor(), body, lookup ?? ares.lookup, vatLookup),
+    )
     .post("/api/companies", async ({ em, actor, body }) =>
-      createSubject(em, await actor(), body, lookup ?? ares.lookup),
+      createSubject(em, await actor(), body, lookup ?? ares.lookup, vatLookup),
     )
     .post("/api/companies/:id/documents", async ({ em, actor, params, body }) =>
       updateDocuments(em, await actor(), params.id, body),
     )
+    .get("/api/companies/:id/number-series/:series/history", async ({ em, actor, params }) => {
+      const { unit } = await subjectAccess(em, await actor(), params.id);
+      const series = NumberSeries.parse(unit.identity.documents?.series ?? defaultSeries());
+      const history = await loadSeriesHistory(em, params.id, series);
+      const entries = history.entries(params.series);
+      check(entries.length, 404, "unknown-number-series");
+      return entries;
+    })
     .post("/api/companies/:id/registration", async ({ em, actor, params, body }) =>
       updateRegistration(em, await actor(), params.id, body),
     )
@@ -410,6 +456,22 @@ export function createApp({ db, origin, send, lookup, search }: Config) {
     .post("/api/companies/:id/intake", async ({ em, actor, params, body }) =>
       changeEvidence(em, await actor(), params.id, body, true),
     )
+    .post("/api/companies/:id/contacts/registry", async ({ em, actor, params, body }) => {
+      const user = await actor();
+      const role = await permission(em, user, params.id);
+      check(role !== "reader", 403, "write-access-denied");
+      limit("registry:" + user.id, 30, minute);
+      return "ico" in body ? registry.byIco(body.ico) : registry.byDic(body.dic);
+    }, { body: t.Union([t.Object({ ico: t.String() }), t.Object({ dic: t.String() })]) })
+    .get("/api/companies/:id/contacts/:contact/history", async ({ em, actor, params }) =>
+      contactHistory(em, await actor(), params.id, params.contact),
+    )
+    .post("/api/companies/:id/contacts/:contact/comments", async ({ em, actor, params, body }) =>
+      commentContact(em, await actor(), params.id, params.contact, body),
+    )
+    .post("/api/companies/:id/contacts/:contact/delete", async ({ em, actor, params, body }) =>
+      deleteContact(em, await actor(), params.id, params.contact, body),
+    )
     .post("/api/companies/:id/contacts", async ({ em, actor, params, body }) =>
       putContact(em, await actor(), params.id, body),
     )
@@ -421,16 +483,13 @@ export function createApp({ db, origin, send, lookup, search }: Config) {
       if (mutation.command.type === "receive") stats.invalidate();
       return ws;
     })
-    .get(
-      "/api/templates/example.zip",
-      () =>
-        new Response(new Uint8Array(starterZip()), {
-          headers: {
-            "content-type": "application/zip",
-            "content-disposition": "attachment; filename=invoice-template.zip",
-          },
-        }),
-    )
+    .get("/api/companies/:id/templates/:templateId/download.zip", async ({ em, actor, params }) => {
+      await subjectAccess(em, await actor(), params.id);
+      const template = await templateFile(em, params.id, params.templateId);
+      return new Response(new Uint8Array(templateZip(template)), {
+        headers: { "content-type": "application/zip", "content-disposition": "attachment" },
+      });
+    })
     .get("/api/companies/:id/files/:file", async ({ em, actor, params }) => {
       const file = await fetchFile(em, await actor(), params.id, params.file);
       return new Response(new Uint8Array(file.contents), {
@@ -441,11 +500,11 @@ export function createApp({ db, origin, send, lookup, search }: Config) {
         },
       });
     })
-    .post("/api/companies/:id/templates/:file/preview", async ({ em, actor, params, body }) =>
-      previewExample(em, await actor(), params.id, params.file, body),
+    .post(`${previewPath}.html`, async ({ em, actor, params, body }) =>
+      previews.render(em, await actor(), params, body, "html"),
     )
-    .get("/api/companies/:id/templates/:file/render", async ({ em, actor, params, query }) =>
-      previewTemplate(em, await actor(), params.id, params.file, String(query.invoice ?? "")),
+    .post(`${previewPath}.pdf`, async ({ em, actor, params, body }) =>
+      previews.render(em, await actor(), params, body, "pdf"),
     )
     .get("/api/companies/:id/book", async ({ em, actor, params }) => workspace(em, await actor(), params.id))
     .post("/api/companies/:id/commands", async ({ em, actor, params, body }) => {

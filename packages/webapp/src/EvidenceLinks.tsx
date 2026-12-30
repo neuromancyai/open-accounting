@@ -4,6 +4,7 @@ import { Button, TextField } from "@mui/material";
 import { styled } from "@mui/material/styles";
 import Add from "@mui/icons-material/AddRounded";
 import Attach from "@mui/icons-material/LinkRounded";
+import Review from "@mui/icons-material/FactCheckOutlined";
 import {
   canLink,
   evidenceDirections,
@@ -11,12 +12,11 @@ import {
   sameTarget,
   type DocumentRow,
   type EvidenceDocument,
-  type EvidenceKind,
   type EvidenceUsage,
 } from "@open-accounting/ontology";
 import { labels, eventLabel, select, type Desk } from "./EvidenceView.js";
 import { registerFor, rowLink } from "./documentForm.js";
-import { agendaPath } from "./paths.js";
+import { agendaPath, ordersEnabled } from "./paths.js";
 
 const actions = {
   order: ["Založit objednávku", "Přiřadit k objednávce"],
@@ -43,13 +43,12 @@ type Props = {
   desk: Desk;
   rows: DocumentRow[];
   doc: EvidenceDocument;
-  kind: EvidenceKind;
   used?: EvidenceUsage;
   locked: boolean;
   disabled: boolean;
 };
 
-export function Connections({ desk, rows, doc, kind, used, locked, disabled, children }: Props) {
+export function Connections({ desk, rows, doc, used, locked, disabled, children }: Props) {
   const {
     root,
     state,
@@ -59,7 +58,10 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
   const [panel, show] = useState<"assign" | "direction" | null>(null);
   const [chosen, pick] = useState("");
   const [reason, why] = useState("");
-  const primary = useMemo(() => primaryEvidenceTarget(kind), [kind]);
+  const primary = useMemo(() => {
+    const target = primaryEvidenceTarget(doc.data.kind);
+    return target?.type === "activity" && !ordersEnabled ? undefined : target;
+  }, [doc.data.kind]);
   const links = used?.links ?? doc.links;
   const options = useMemo(
     () => [
@@ -68,7 +70,7 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
         id: a.id,
         kind: a.kind,
         label: eventLabel(a),
-        path: root + "/orders/" + a.id,
+        path: ordersEnabled ? root + "/orders/" + a.id : undefined,
       })),
       ...rows.map((r) => ({
         type: "record" as const,
@@ -81,7 +83,6 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
     ],
     [state.activities, rows, root],
   );
-  const source = useMemo(() => (kind === doc.data.kind ? doc : { ...doc, data: { ...doc.data, kind } }), [doc, kind]);
   const existing =
     primary &&
     links.some(
@@ -89,7 +90,7 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
         target.type === primary.type &&
         options.some((option) => option.kind === primary.kind && sameTarget(target, option)),
     );
-  const directions = primary?.type === "record" ? evidenceDirections(source, book.company) : [];
+  const directions = primary?.type === "record" ? evidenceDirections(doc, book.company) : [];
   const destinations =
     primary?.type === "activity"
       ? [{ label: actions[primary.kind][0], path: root + "/orders/new?kind=" + primary.kind + "&document=" + doc.id }]
@@ -109,10 +110,10 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
           })
         : [];
   // A financial document is assigned to its record first. Trade history is a separate, optional relationship.
-  const secondary = existing && primary?.type === "record";
+  const secondary = ordersEnabled && existing && primary?.type === "record";
   const candidates = useMemo(
     () =>
-      locked || !primary
+      locked || !primary || (existing && !secondary)
         ? []
         : options.filter((option) => {
             if (secondary) {
@@ -120,13 +121,13 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
             } else if (option.type !== primary.type || option.kind !== primary.kind) return false;
             if (links.some((target) => sameTarget(target, option))) return false;
             const records = option.type === "record" ? [option.row] : rows;
-            if (!canLink(source, option, state, { ico: book.company.ico, records })) return false;
+            if (!canLink(doc, option, state, { ico: book.company.ico, records })) return false;
             return (
               option.type !== "record" ||
-              evidenceDirections(source, book.company, option.row.party).includes(option.row.direction)
+              evidenceDirections(doc, book.company, option.row.party).includes(option.row.direction)
             );
           }),
-    [locked, primary, options, secondary, links, source, book.company, state, rows],
+    [locked, primary, options, existing, secondary, links, doc, book.company, state, rows],
   );
   const selected = candidates.find((option) => option.id === chosen);
   const assign = secondary ? "Propojit s obchodní událostí" : primary && actions[primary.kind][1];
@@ -143,6 +144,12 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
       show(null);
     }
   };
+  const proposals = state.proposals.filter(
+    (p) => p.document === doc.id && p.status === "pending" && (ordersEnabled || p.target.type === "record"),
+  );
+  const showActions = !locked && primary && (!existing || candidates.length > 0);
+  const needsReview = primary?.type === "record" && !existing && doc.status !== "reviewed" && directions.length > 0;
+  if (!showActions && !children && !links.length && !proposals.length) return null;
   return (
     <section className="stack">
       <h3>Vazby</h3>
@@ -153,7 +160,7 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
         const shared = !doc.links.some((target) => sameTarget(target, l));
         return (
           <div className="row" key={l.id}>
-            {t ? <Link to={t.path}>{t.label}</Link> : l.id}
+            {t?.path ? <Link to={t.path}>{t.label}</Link> : (t?.label ?? l.id)}
             {attachment ? <small>Příloha</small> : shared && <small>Přes společný soubor</small>}
             {!locked &&
               !shared &&
@@ -167,30 +174,45 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
           </div>
         );
       })}
-      {state.proposals
-        .filter((p) => p.document === doc.id && p.status === "pending")
-        .map((p) => (
-          <div className="tint" key={p.id}>
-            <strong>Návrh · {options.find((o) => sameTarget(o, p.target))?.label}</strong>
-            <p>{p.reason}</p>
-            {!locked && (
-              <div className="inline">
-                {[true, false].map((accept) => (
-                  <Button
-                    disabled={disabled}
-                    key={String(accept)}
-                    onClick={() => void save({ type: "decide", proposal: p.id, accept })}
-                  >
-                    {accept ? "Přijmout návrh" : "Odmítnout"}
-                  </Button>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
-      {!locked && !primary && !links.length && <p>Pro propojení nejprve zvolte typ dokumentu</p>}
-      {!locked && primary && (!existing || candidates.length > 0) && (
+      {proposals.map((p) => (
+        <div className="tint" key={p.id}>
+          <strong>Návrh · {options.find((o) => sameTarget(o, p.target))?.label}</strong>
+          <p>{p.reason}</p>
+          {!locked && (
+            <div className="inline">
+              {[true, false].map((accept) => (
+                <Button
+                  disabled={disabled}
+                  key={String(accept)}
+                  onClick={() => void save({ type: "decide", proposal: p.id, accept })}
+                >
+                  {accept ? "Přijmout návrh" : "Odmítnout"}
+                </Button>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+      {showActions && needsReview && (
         <ActionList>
+          <small>
+            {disabled
+              ? "Před kontrolou přepisu uložte nebo zahoďte úpravy."
+              : "Porovnejte přepis s originálem. Po kontrole můžete založit doklad nebo přiřadit existující."}
+          </small>
+          <Button
+            variant="outlined"
+            disabled={disabled}
+            startIcon={<Review />}
+            onClick={() => void save({ type: "review", document: doc.id, status: "reviewed" })}
+          >
+            Potvrdit kontrolu přepisu
+          </Button>
+        </ActionList>
+      )}
+      {showActions && !needsReview && (
+        <ActionList>
+          {primary.type === "record" && doc.status === "reviewed" && <small>Přepis zkontrolován</small>}
           {!existing &&
             (destinations.length === 1 ? (
               <Button
@@ -243,6 +265,8 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
           </Button>
           {disabled ? (
             <small>Pro změnu vazeb nejprve uložte nebo zahoďte úpravy</small>
+          ) : doc.unresolved?.length ? (
+            <small>Nejprve vyřešte a uložte nesrovnalosti v přepisu.</small>
           ) : !existing && !destinations.length ? (
             <small>
               {doc.attachedTo
@@ -252,7 +276,7 @@ export function Connections({ desk, rows, doc, kind, used, locked, disabled, chi
           ) : null}
         </ActionList>
       )}
-      {!locked && panel === "assign" && candidates.length > 0 && (
+      {!locked && !needsReview && panel === "assign" && candidates.length > 0 && (
         <>
           <TextField
             {...select}

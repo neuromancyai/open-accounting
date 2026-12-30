@@ -2,8 +2,8 @@ import { Navigate, useLocation, useParams, type RouteObject } from "react-router
 import { Account, App, Ready, Home, Missing, Protected, SetupPage } from "./App.js";
 import { AgendaRoute, DeclarationRoute, SettingsLayout, Subject, Overview } from "./Workspace.js";
 import { VatRoute } from "./VatRoute.js";
-import { RegistrationRoute } from "./RegistrationRoute.js";
-import { invoiceTabs, segments, type Page } from "./paths.js";
+import { CompleteRegistration, RegistrationRoute } from "./RegistrationRoute.js";
+import { invoiceTabs, ordersEnabled, segments, type Page } from "./paths.js";
 
 // The former combined list also accepted links filtered to received-only document types.
 function DocumentsRedirect() {
@@ -41,20 +41,29 @@ function agendas(): RouteObject[] {
       children: [
         { index: true, Component: DeclarationRoute },
         { path: "agents", lazy: async () => ({ Component: (await import("./Agents.js")).Agents }) },
+        { path: "documents", element: <Navigate to="../number-series" replace /> },
         {
-          path: "documents",
+          path: "number-series",
           lazy: async () => ({ Component: (await import("./DocumentSettings.js")).DocumentSettings }),
         },
         {
           path: "documents/appearance",
           lazy: async () => ({ Component: (await import("./Appearance.js")).Appearance }),
         },
+        { path: "documents/accounts", element: <Navigate to="../bank-accounts" replace /> },
+        {
+          path: "bank-accounts",
+          lazy: async () => ({ Component: (await import("./BankAccountSettings.js")).BankAccountSettings }),
+        },
         { path: "vat", Component: VatRoute },
         { path: "registration", Component: RegistrationRoute },
+        { path: "registration/complete", Component: CompleteRegistration },
       ],
     },
     { path: "inbox/:item?", lazy: async () => ({ Component: (await import("./Inbox.js")).Inbox }) },
-    { path: "orders/:item?", lazy: async () => ({ Component: (await import("./Orders.js")).Orders }) },
+    ...(ordersEnabled
+      ? [{ path: "orders/:item?", lazy: async () => ({ Component: (await import("./Orders.js")).Orders }) }]
+      : []),
     { path: "documents", Component: DocumentsRedirect },
     ...Object.entries(segments).map(([page, path]) => ({
       path,
@@ -75,12 +84,10 @@ function agendas(): RouteObject[] {
       element: <AgendaRoute key="invoice" page="invoice" form="pay" />,
     },
     { path: segments.purchase + "/:record", element: <AgendaRoute key="purchase" page="purchase" /> },
-    { path: segments.bank + "/:record", element: <AgendaRoute key="bank" page="bank" /> },
   ];
 }
 
 export const routes: RouteObject[] = [
-  { path: "/laws", lazy: async () => ({ Component: (await import("./Catalog.js")).Catalog }) },
   {
     Component: App,
     children: [

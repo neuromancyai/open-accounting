@@ -1,12 +1,13 @@
 import type { MailPurpose, Session } from "@open-accounting/cloud";
 
+// Keep existing trade history readable while the order workflow is hidden.
+export const ordersEnabled = false;
+
 export const pages = {
   invoice: "Vydané faktury",
   purchase: "Přijaté faktury",
   issuedAdvance: "Vydané zálohové faktury",
   receivedAdvance: "Přijaté zálohové faktury",
-  bank: "Banka",
-  journal: "Účetní deník",
   people: "Kontakty",
 };
 export type Page = keyof typeof pages;
@@ -15,8 +16,6 @@ export const segments = {
   purchase: "invoices/received",
   issuedAdvance: "invoices/issued-advances",
   receivedAdvance: "invoices/received-advances",
-  bank: "bank",
-  journal: "journal",
   people: "contacts",
 } satisfies Record<Page, string>;
 export const invoiceTabs = ["", "/items", "/postings", "/payments"] as const;
@@ -24,7 +23,7 @@ export type AdvancePage = "issuedAdvance" | "receivedAdvance";
 export function isAdvance(page: string): page is AdvancePage {
   return page === "issuedAdvance" || page === "receivedAdvance";
 }
-export type DocumentPage = "invoice" | "purchase" | "bank" | AdvancePage;
+export type DocumentPage = "invoice" | "purchase" | AdvancePage;
 export type AuthMode = "sign-in" | MailPurpose | "security";
 export const subjectRoot = (id: string) => "/subjects/" + encodeURIComponent(id);
 const lastSubject = "open-accounting-subject";

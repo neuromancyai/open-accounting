@@ -1,14 +1,14 @@
 import { WorkSession, WorkBanner, useWork } from "./WorkSession.js";
 import TaskIcon from "@mui/icons-material/FactCheckOutlined";
-import BotIcon from "@mui/icons-material/SmartToyOutlined";
 import InboxIcon from "@mui/icons-material/MoveToInboxOutlined";
 import OrdersIcon from "@mui/icons-material/AssignmentOutlined";
-import { memo, useEffect, useMemo, useState, type ReactElement } from "react";
+import { memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import {
   Alert,
   Avatar,
   Button,
   ButtonBase,
+  Divider,
   Drawer,
   IconButton,
   LinearProgress,
@@ -21,44 +21,31 @@ import OverviewIcon from "@mui/icons-material/SpaceDashboardOutlined";
 import CollapseIcon from "@mui/icons-material/KeyboardDoubleArrowLeftRounded";
 import { Dashboard } from "./Dashboard.js";
 import Business from "@mui/icons-material/BusinessOutlined";
+import Accounts from "@mui/icons-material/AccountBalanceOutlined";
 import Switch from "@mui/icons-material/UnfoldMore";
 import Receipt from "@mui/icons-material/DescriptionOutlined";
-import Bank from "@mui/icons-material/AccountBalanceOutlined";
-import Journal from "@mui/icons-material/MenuBookOutlined";
+import DeclarationIcon from "@mui/icons-material/MenuBookOutlined";
 import Contacts from "@mui/icons-material/PeopleOutline";
-import Rules from "@mui/icons-material/GavelOutlined";
-import Calculator from "@mui/icons-material/CalculateOutlined";
-import Members from "@mui/icons-material/KeyOutlined";
+import SecurityIcon from "@mui/icons-material/KeyOutlined";
 import { DocumentEditor } from "./DocumentEditor.js";
-import { Documents } from "./Documents.js";
+import { DocumentAction, Documents } from "./Documents.js";
 import { Contacts as AddressBook } from "./Contacts.js";
 import Settings from "@mui/icons-material/SettingsOutlined";
 import Numbers from "@mui/icons-material/Numbers";
 import Palette from "@mui/icons-material/PaletteOutlined";
 import Percent from "@mui/icons-material/Percent";
-import ShowSections from "@mui/icons-material/ViewSidebarOutlined";
-import Close from "@mui/icons-material/Close";
 
-import { isAdvance, type AdvancePage } from "./paths.js";
+import { isAdvance, ordersEnabled, type AdvancePage } from "./paths.js";
 import Menu from "@mui/icons-material/Menu";
 import Logout from "@mui/icons-material/Logout";
-import Check from "@mui/icons-material/FactCheckOutlined";
 import { Link, NavLink, Navigate, Outlet, useLocation, useMatch, useOutletContext, useParams } from "react-router";
 import type { Workspace } from "@open-accounting/cloud";
-import {
-  needsDeclaration,
-  periodsOf,
-  profile,
-  receivables,
-  verifyBook,
-  type NewCompany,
-} from "@open-accounting/ontology";
+import { needsDeclaration, profile, receivables, type Declaration } from "@open-accounting/ontology";
 import { RegimeForm } from "./RegimeForm.js";
 import { Missing, useIdentity, useSignOut } from "./App.js";
-import { actions, api, useAppDispatch, type Scope } from "./state.js";
+import { api, useAppDispatch, type Scope } from "./state.js";
 import { agendaPath, documentId, documentPath, pages, rememberSubject, subjectRoot, type Page } from "./paths.js";
 import { useAbsoluteNavigate, useCloseOverlay } from "./navigation.js";
-import { Agendas } from "./Agendas.js";
 import { Dialogs } from "./Dialogs.js";
 import { errorText } from "./messages.js";
 import {
@@ -67,15 +54,12 @@ import {
   WorkspaceHeader,
   UserActions,
   SettingsLinks,
-  SettingsBody,
   SettingsPane,
-  SettingsBar,
-  settingsDrawer,
+  workspaceDrawer,
 } from "./Workspace.styles.js";
 import { PageMain, PageHeading, PageTitle, Content } from "./layout.js";
 import { SettingsContent, SetupPanel } from "./Setup.styles.js";
 
-const icons = { bank: Bank, journal: Journal, people: Contacts };
 const prague = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Prague" });
 const year = profile.from.slice(0, 4);
 export type Context = {
@@ -126,12 +110,15 @@ const WorkspaceQuery = memo(function WorkspaceQuery({ username, company }: Scope
 
 function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace }) {
   const { session } = useIdentity();
-  const mobile = useMediaQuery("(max-width: 860px)");
+  const mobile = useMediaQuery(workspaceDrawer);
   const [tool, open] = useState<"switch" | "calc" | "menu" | null>(null);
   const root = subjectRoot(scope.company);
   useEffect(() => rememberSubject(scope.company), [scope.company]);
   const today = prague.format(new Date());
   const context = useMemo(() => ({ scope, root, workspace, today }), [scope, root, workspace, today]);
+  useEffect(() => {
+    if (!mobile && tool === "menu") open(null);
+  }, [mobile, tool]);
   useEffect(() => {
     const key = (ev: KeyboardEvent) => {
       if (tool || document.querySelector('[role="dialog"], [role="menu"]')) return;
@@ -150,7 +137,7 @@ function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace })
       name={workspace.book.company.name}
       open={open}
       owner={workspace.role === "owner"}
-      internal={periodsOf(workspace.book.company)[0].regime !== "accounting"}
+      declaration={needsDeclaration(workspace.book.company)}
     />
   );
   return (
@@ -158,16 +145,25 @@ function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace })
       <WorkspaceHeader>
         {mobile && (
           <>
-            <IconButton aria-label="Menu" onClick={() => open("menu")}>
+            <IconButton
+              aria-label="Menu"
+              aria-expanded={tool === "menu"}
+              aria-controls={tool === "menu" ? "workspace-drawer" : undefined}
+              onClick={() => open("menu")}
+            >
               <Menu />
             </IconButton>
             <WorkspaceBrand root={root} />
           </>
         )}
-        <UserMenu />
+        <UserMenu root={root} />
       </WorkspaceHeader>
       {mobile ? (
-        <Drawer open={tool === "menu"} onClose={() => open(null)}>
+        <Drawer
+          open={tool === "menu"}
+          onClose={() => open(null)}
+          slotProps={{ paper: { id: "workspace-drawer", sx: { flexDirection: "row", maxWidth: "calc(100vw - 32px)" } } }}
+        >
           {side}
         </Drawer>
       ) : (
@@ -260,19 +256,20 @@ function SidebarLink({
 const Sidebar = memo(function Sidebar({
   root,
   mobile,
-  internal,
   owner,
+  declaration,
   name,
   open,
 }: {
   root: string;
   mobile: boolean;
-  internal: boolean;
   owner: boolean;
+  declaration: boolean;
   name: string;
-  open: (tool: "calc" | "switch" | null) => void;
+  open: (tool: "switch" | null) => void;
 }) {
   const [collapsed, setCollapsed] = useState(() => !mobile && readSidebarPreference());
+  const inSettings = useMatch("/subjects/:subjectId/settings/*");
   const toggleLabel = collapsed ? "Rozbalit panel" : "Sbalit panel";
   function toggle() {
     setCollapsed(!collapsed);
@@ -283,91 +280,74 @@ const Sidebar = memo(function Sidebar({
     }
   }
   const link = { collapsed, close: () => open(null) };
+  const settings = owner && inSettings && <SettingsNavigation {...link} root={root} declaration={declaration} />;
   return (
-    <SidePanel data-collapsed={collapsed} data-mobile={mobile}>
-      {!mobile && <WorkspaceBrand root={root} collapsed={collapsed} />}
-      <nav id="workspace-navigation">
-        <SidebarLink {...link} page="overview" to={root} icon={OverviewIcon} label="Přehled" />
-        <SidebarLink {...link} page="task" to={root + "/task"} icon={TaskIcon} label="Úkoly" />
-        <h2><span className="sidebar-label">Agendy</span></h2>
-        <SidebarLink {...link} page="inbox" to={root + "/inbox"} icon={InboxIcon} label="Podklady" />
-        <SidebarLink {...link} page="orders" to={root + "/orders"} icon={OrdersIcon} label="Objednávky" />
-        <SidebarLink
-          {...link}
-          page="documents"
-          to={agendaPath(root, "invoice")}
-          section={root + "/invoices"}
-          icon={Receipt}
-          label="Doklady"
-        />
-        {(Object.keys(icons) as (keyof typeof icons)[]).map((page) => (
+    <>
+      <SidePanel id="workspace-menu" data-collapsed={collapsed} data-mobile={mobile}>
+        {!mobile && <WorkspaceBrand root={root} collapsed={collapsed} />}
+        <nav className="sidebar-navigation" id="workspace-navigation" aria-label="Hlavní navigace">
+          <SidebarLink {...link} page="overview" to={root} icon={OverviewIcon} label="Přehled" />
+          <SidebarLink {...link} page="task" to={root + "/task"} icon={TaskIcon} label="Úkoly" />
+          <SidebarLink {...link} page="inbox" to={root + "/inbox"} icon={InboxIcon} label="Podklady" />
+          {ordersEnabled && (
+            <SidebarLink {...link} page="orders" to={root + "/orders"} icon={OrdersIcon} label="Objednávky" />
+          )}
           <SidebarLink
             {...link}
-            key={page}
-            page={page}
-            to={agendaPath(root, page)}
-            icon={icons[page]}
-            label={page === "journal" && internal ? "Interní deník" : pages[page]}
+            page="documents"
+            to={agendaPath(root, "invoice")}
+            section={root + "/invoices"}
+            icon={Receipt}
+            label={titles.documents}
           />
-        ))}
-        {owner && (
-          <SidebarLink
-            {...link}
-            page="settings"
-            to={root + "/settings/documents"}
-            section={root + "/settings"}
-            icon={Settings}
-            label="Nastavení"
-          />
-        )}
-        <h2><span className="sidebar-label">Nástroje</span></h2>
-        <SidebarHint title={collapsed && "Kalkulačka DPH (F11)"}>
-          <Button data-action="calc" startIcon={<Calculator />} onClick={() => open("calc")}>
-            <span className="sidebar-label">Kalkulačka DPH</span>
-            <kbd className="sidebar-label">F11</kbd>
-          </Button>
-        </SidebarHint>
-        <SidebarLink {...link} page="law" to="/laws" icon={Rules} label="Katalog předpisů" />
-        <SidebarHint title={collapsed && "Zabezpečení účtu"}>
-          <Button component={Link} to="/security" state={{ from: root }} data-action="security" startIcon={<Members />}>
-            <span className="sidebar-label">Zabezpečení účtu</span>
-          </Button>
-        </SidebarHint>
-      </nav>
-      <Tooltip
-        title={collapsed ? `${name} · ${year} · CZK · Změnit firmu (Ctrl+U)` : "Změnit firmu (Ctrl+U)"}
-        describeChild={!collapsed}
-        placement="right"
-      >
-        <ButtonBase className="company" data-action="switch" onClick={() => open("switch")}>
-          <Business />
-          <span className="sidebar-label">
-            {name}
-            <small>{year} · CZK</small>
-          </span>
-          <Switch className="sidebar-label" fontSize="small" />
-        </ButtonBase>
-      </Tooltip>
-      {!mobile && (
-        <ButtonBase
-          className="sidebar-toggle"
-          data-action="toggle-sidebar"
-          aria-expanded={!collapsed}
-          aria-controls="workspace-navigation"
-          aria-label={toggleLabel}
-          title={collapsed ? toggleLabel : undefined}
-          onClick={toggle}
-          disableRipple
+          <SidebarLink {...link} page="people" to={agendaPath(root, "people")} icon={Contacts} label={pages.people} />
+          {owner && (
+            <SidebarLink
+              {...link}
+              page="settings"
+              to={root + "/settings/number-series"}
+              section={root + "/settings"}
+              icon={Settings}
+              label="Nastavení"
+            />
+          )}
+        </nav>
+        <Tooltip
+          title={collapsed ? `${name} · ${year} · CZK · Změnit firmu (Ctrl+U)` : "Změnit firmu (Ctrl+U)"}
+          describeChild={!collapsed}
+          placement="right"
         >
-          <CollapseIcon />
-          <span className="sidebar-label">Sbalit panel</span>
-        </ButtonBase>
-      )}
-    </SidePanel>
+          <ButtonBase className="company" data-action="switch" onClick={() => open("switch")}>
+            <Business />
+            <span className="sidebar-label">
+              {name}
+              <small>{year} · CZK</small>
+            </span>
+            <Switch className="sidebar-label" fontSize="small" />
+          </ButtonBase>
+        </Tooltip>
+        {!mobile && (
+          <ButtonBase
+            className="sidebar-toggle"
+            data-action="toggle-sidebar"
+            aria-expanded={!collapsed}
+            aria-controls={settings ? "workspace-navigation settings-navigation" : "workspace-navigation"}
+            aria-label={toggleLabel}
+            title={collapsed ? toggleLabel : undefined}
+            onClick={toggle}
+            disableRipple
+          >
+            <CollapseIcon />
+            <span className="sidebar-label">Sbalit panel</span>
+          </ButtonBase>
+        )}
+      </SidePanel>
+      {settings}
+    </>
   );
 });
 
-const UserMenu = memo(function UserMenu() {
+const UserMenu = memo(function UserMenu({ root }: { root: string }) {
   const { session } = useIdentity();
   const signOut = useSignOut();
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -398,6 +378,13 @@ const UserMenu = memo(function UserMenu() {
         transformOrigin={{ vertical: "top", horizontal: "right" }}
         slotProps={{ list: { id: "user-menu", "aria-labelledby": "user-menu-button" } }}
       >
+        <MenuItem component={Link} to="/security" state={{ from: root }} data-action="security" onClick={close}>
+          <ListItemIcon>
+            <SecurityIcon fontSize="small" />
+          </ListItemIcon>
+          Zabezpečení
+        </MenuItem>
+        <Divider component="li" />
         <MenuItem
           data-action="logout"
           onClick={() => {
@@ -415,60 +402,29 @@ const UserMenu = memo(function UserMenu() {
   );
 });
 
-export const Heading = memo(function Heading({
-  page,
-  context,
-}: {
-  page: Page | "overview" | "settings" | "inbox" | "orders" | "task";
-  context: Context;
+const titles = {
+  overview: "Přehled",
+  task: "Úkoly",
+  inbox: "Podklady",
+  documents: "Faktury",
+  orders: "Objednávky",
+  people: pages.people,
+  settings: "Nastavení",
+};
+
+export const Heading = memo(function Heading({ page, children }: {
+  page: Page | keyof typeof titles;
+  children?: ReactNode;
 }) {
-  const { book } = context.workspace;
-  const dispatch = useAppDispatch();
-  const documents = page === "invoice" || page === "purchase" || isAdvance(page);
-  const label =
-    page === "task"
-      ? "Úkoly"
-      : page === "inbox"
-        ? "Podklady"
-        : page === "orders"
-          ? "Objednávky"
-          : page === "settings"
-            ? "Nastavení"
-            : page === "overview"
-              ? "Přehled"
-              : page === "journal" && periodsOf(book.company)[0].regime !== "accounting"
-                ? "Interní deník"
-                : documents
-                  ? "Doklady"
-                  : pages[page];
+  const label = page === "invoice" || page === "purchase" || isAdvance(page) ? titles.documents : titles[page];
   useEffect(() => {
     document.title = label + " · Open Accounting";
   }, [label]);
-  if (documents || page === "settings" || page === "inbox" || page === "orders" || page === "task") return null;
+  if (page !== "overview" && page !== "people" && page !== "documents") return null;
   return (
     <PageHeading className="heading" data-view={page}>
       <PageTitle>{label}</PageTitle>
-      {page === "journal" && (
-        <Button
-          data-action="verify"
-          startIcon={<Check />}
-          variant="outlined"
-          onClick={() => {
-            try {
-              const n = verifyBook.run(book);
-              dispatch(
-                actions.notify(
-                  `Kontrola v pořádku · Faktury ${n.invoices} · Přijaté ${n.purchases} · Úhrady ${n.receipts}`,
-                ),
-              );
-            } catch {
-              dispatch(actions.notify("Kontrola selhala. Doklady neodpovídají výpočtům nebo vazbám v deníku."));
-            }
-          }}
-        >
-          Ověřit doklady
-        </Button>
-      )}
+      {children}
     </PageHeading>
   );
 });
@@ -477,102 +433,64 @@ export function Overview() {
   const context = useOutletContext<Context>();
   return (
     <>
-      <Heading page="overview" context={context} />
+      <Heading page="overview" />
       <Dashboard root={context.root} workspace={context.workspace} today={context.today} />
     </>
   );
 }
 
-const settingsGroups = [
-  {
-    title: "Fakturace",
-    links: [
-      { path: "documents", label: "Číselné řady", icon: Numbers },
-      { path: "documents/appearance", label: "Vzhled", icon: Palette },
-    ],
-  },
-  {
-    title: "Obecné",
-    links: [
-      { path: "agents", label: "Agenti", icon: BotIcon },
-      { path: "registration", label: "Údaje o zápisu", icon: Business },
-      { path: "vat", label: "Vztah k DPH", icon: Percent },
-      { path: "", label: "Doplnit evidenci", icon: Journal },
-    ],
-  },
+const settingsLinks = [
+  { path: "number-series", label: "Číselné řady", icon: Numbers },
+  { path: "bank-accounts", label: "Bankovní účty", icon: Accounts },
+  { path: "registration", label: "Údaje o zápisu", icon: Business },
+  { path: "vat", label: "Vztah k DPH", icon: Percent },
+  { path: "documents/appearance", label: "Šablony dokumentů", icon: Palette },
+  { path: "", label: "Doplnit evidenci", icon: DeclarationIcon },
 ];
 
-const SettingsNavigation = memo(function SettingsNavigation({ declaration }: { declaration: boolean }) {
-  const narrow = useMediaQuery(settingsDrawer);
-  const [shown, show] = useState(false);
-  const current = useMatch("/subjects/:subjectId/settings/*")?.params["*"] ?? "";
-  const links = (
-    <SettingsLinks aria-label="Nastavení">
-      {narrow && (
-        <IconButton aria-label="Zavřít nabídku nastavení" onClick={() => show(false)}>
-          <Close fontSize="small" />
-        </IconButton>
+function SettingsNavigation({ root, declaration, collapsed, close }: {
+  root: string;
+  declaration: boolean;
+  collapsed: boolean;
+  close: () => void;
+}) {
+  return (
+    <SettingsLinks id="settings-navigation" aria-label="Nastavení" data-collapsed={collapsed}>
+      {settingsLinks.map(({ path, label, icon: Icon }) =>
+        path || declaration ? (
+          <SidebarHint key={path} title={collapsed && label}>
+            <Button
+              component={NavLink}
+              to={root + "/settings" + (path ? "/" + path : "")}
+              end={path !== "registration"}
+              startIcon={<Icon />}
+              data-action={path === "documents/appearance" ? "appearance" : undefined}
+              onClick={close}
+            >
+              <span className="sidebar-label">{label}</span>
+            </Button>
+          </SidebarHint>
+        ) : null,
       )}
-      {settingsGroups.map(({ title, links }) => (
-        <div key={title}>
-          <h2>{title}</h2>
-          {links.map(({ path, label, icon: Icon }) =>
-            path || declaration ? (
-              <Button
-                component={NavLink}
-                key={path}
-                to={path || "."}
-                end
-                startIcon={<Icon />}
-                data-action={path === "documents/appearance" ? "appearance" : undefined}
-                onClick={() => show(false)}
-              >
-                {label}
-              </Button>
-            ) : null,
-          )}
-        </div>
-      ))}
     </SettingsLinks>
   );
-  if (!narrow) return links;
-  const section = settingsGroups.flatMap((group) => group.links).find((link) => link.path === current);
-  return (
-    <SettingsBar>
-      <Button
-        startIcon={<ShowSections />}
-        onClick={() => show(true)}
-        aria-expanded={shown}
-        aria-haspopup="dialog"
-        data-action="settings-menu"
-      >
-        {section?.label ?? "Nastavení"}
-      </Button>
-      <Drawer open={shown} onClose={() => show(false)} slotProps={{ paper: { "aria-label": "Sekce nastavení" } }}>
-        {links}
-      </Drawer>
-    </SettingsBar>
-  );
-});
+}
 
 export function SettingsLayout() {
   const context = useOutletContext<Context>();
   const {
     root,
-    workspace: { book, role },
+    workspace: { role },
   } = context;
   const session = useWork();
   if (session.id) return <Navigate to={root + "/task/changes/" + session.id} replace />;
   if (role !== "owner") return <Navigate to={root} replace />;
   return (
     <>
-      <Heading page="settings" context={context} />
-      <SettingsBody data-view="settings">
-        <SettingsNavigation declaration={needsDeclaration(book.company)} />
-        <SettingsPane>
-          <Outlet context={context} />
-        </SettingsPane>
-      </SettingsBody>
+      <Heading page="settings" />
+      <SettingsPane data-view="settings">
+        <Outlet context={context} />
+      </SettingsPane>
     </>
   );
 }
@@ -586,10 +504,9 @@ export function DeclarationRoute() {
   const dispatch = useAppDispatch();
   const navigate = useAbsoluteNavigate();
   if (role !== "owner") return <Navigate to={root} replace />;
-  if (!needsDeclaration(book.company)) return <Navigate to={root + "/settings/documents"} replace />;
-  function save(company: NewCompany) {
-    const { regime, expenseMethod, flatTax } = company.periods[0];
-    void declare({ scope, data: { regime, expenseMethod, flatTax } }).then(({ data }) => {
+  if (!needsDeclaration(book.company)) return <Navigate to={root + "/settings/number-series"} replace />;
+  function save(declaration: Declaration) {
+    void declare({ scope, data: declaration }).then(({ data }) => {
       if (!data) return;
       dispatch(api.util.upsertQueryEntries([{ endpointName: "workspace", arg: scope, value: data }]));
       void navigate(root, { replace: true });
@@ -629,17 +546,13 @@ export function AgendaRoute({ page, tab = 0, form }: AgendaProps) {
   const close = useCloseOverlay(selected ? documentPath(root, "invoice", selected) : list);
   const rows = useMemo(() => (page === "invoice" ? receivables.run(book, today) : []), [page, book, today]);
   const current = selected ? rows.find((r) => r.invoice.id === selected) : undefined;
-  const missing =
-    selected &&
-    !current &&
-    !(isAdvance(page) ? book.advances : page === "purchase" ? book.purchases : book.receipts)?.some(
-      (row) => row.id === selected,
-    );
-  if (missing) return <Missing to={list} message="Doklad nebyl nalezen." />;
+  const records = isAdvance(page) ? book.advances : page === "purchase" ? book.purchases : undefined;
+  const missing = selected && !current && !records?.some((row) => row.id === selected);
+  if (missing) return <Missing to={list} message="Faktura nebyla nalezena." />;
   if (form && !write) return <Missing to={list} message="Máte přístup pouze pro čtení." />;
   if ((form === "issue" || form === "issuedAdvance") && !book.company.registry)
     return role === "owner" ? (
-      <Navigate to={root + "/settings/registration"} replace state={{ beforeIssue: true, register: page, search }} />
+      <Navigate to={root + "/settings/registration/complete"} replace state={{ beforeIssue: true, register: page, search }} />
     ) : (
       <Missing to={root} message="Před vystavením faktury musí správce doplnit údaje o zápisu" />
     );
@@ -648,21 +561,16 @@ export function AgendaRoute({ page, tab = 0, form }: AgendaProps) {
   if (form && form !== "pay" && (page === "invoice" || page === "purchase" || isAdvance(page)))
     return (
       <>
-        <Heading context={context} page={page} />
+        <Heading page={page} />
         <DocumentEditor page={page} />
       </>
     );
+  if (page === "people") return <AddressBook />;
   return (
     <>
-      <Heading page={page} context={context} />
+      <Heading page="documents">{write && <DocumentAction root={root} page={page} />}</Heading>
       <Content>
-        {page === "people" ? (
-          <AddressBook />
-        ) : page === "bank" || page === "journal" ? (
-          <Agendas page={page} book={book} selected={selected} root={root} />
-        ) : (
-          <Documents page={page} selected={selected} tab={tab} current={current} receivables={rows} />
-        )}
+        <Documents page={page} selected={selected} tab={tab} current={current} receivables={rows} />
       </Content>
       {form === "pay" && (
         <Dialogs

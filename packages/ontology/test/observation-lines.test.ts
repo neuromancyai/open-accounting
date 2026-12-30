@@ -8,8 +8,10 @@ import {
   evidenceTranscriptions,
   observationLineLimit,
   processEvidence,
+  unresolvedAfterCorrection,
   type EvidenceAction,
   type EvidenceEntry,
+  type Observation,
   type RecognitionData,
 } from "../src/index.js";
 
@@ -132,4 +134,71 @@ test("a successful retry cannot shift manual lines or redirect later cell edits"
     lines: [{ description: "Manual", quantity: "12" }],
   });
   assert.equal(original.lines!.length, 4);
+});
+
+test("review keeps original cell paths across repeated descriptions, deletions and a new row", () => {
+  const unresolved = [
+    "/amount", "/buyer", "/lines/0/rate", "/lines/1/unitNet", "/lines/2/unitNet", "/lines/3/quantity",
+  ];
+  const source = { ...doc, unresolved };
+  const lines = [original.lines![1], { ...original.lines![3], quantity: "5" }, { description: "Pin", quantity: "1" }];
+  const blanks = new Set(["/amount", "/seller", "/lines/1/unitNet", "/lines/3/quantity"]);
+  const action = correctObservation(source, { ...doc.data, buyer: "123", lines }, doc.files, [1, 3, null], blanks)!;
+  assert.deepEqual(action.changes, { buyer: "123", amount: "" });
+  assert.deepEqual(action.lineChanges, [
+    { index: 1, changes: { unitNet: "" } },
+    { index: 3, changes: { quantity: "5" } },
+  ]);
+  assert.deepEqual(action.removedLines, [0, 2]);
+  assert.deepEqual(action.addedLines, [lines[2]]);
+  assert.deepEqual(unresolvedAfterCorrection(unresolved, action), []);
+  const result = processEvidence.run({ ...uploaded, documents: [source] }, entry(action), ctx);
+  assert.equal(result.documents[0].unresolved, undefined);
+  assert.deepEqual(result.documents[0].data.lines, [{ ...lines[0], unitNet: "" }, lines[1], lines[2]]);
+  assert.deepEqual(result.history.reduce((s, e) => processEvidence.run(s, e, ctx), emptyEvidence()), result);
+  assert.deepEqual(source.data, original);
+});
+
+function partial(data: Observation, unresolved: string[]) {
+  const context = { ...ctx, transcriptions: evidenceTranscriptions([upload], new Map([[file.id, { at: 1, data }]])) };
+  const state = processEvidence.run(emptyEvidence(), upload, context);
+  const source = state.documents[0];
+  source.unresolved = unresolved;
+  return {
+    source,
+    apply: (action: EvidenceAction) => processEvidence.run(state, entry(action), context).documents[0],
+  };
+}
+
+test("unanswered fields, whitespace and whole-document replacements cannot stand in for decisions", () => {
+  const unresolved = ["/kind", "/number", "/lines/0/description", "/lines/0/quantity"];
+  const { source, apply } = partial({ kind: "unknown", lines: [{ description: "" }] }, unresolved);
+  const values: Observation = { kind: "unknown", lines: [{ description: "Pin" }] };
+  const action = correctObservation(source, values, source.files, [0], new Set(unresolved))!;
+  assert.deepEqual(action.changes, { kind: "unknown", number: "" });
+  assert.deepEqual(action.lineChanges, [{ index: 0, changes: { description: "Pin", quantity: "" } }]);
+  const error = { code: "recognition-unresolved" };
+  assert.throws(() => apply({ type: "revise", document: source.id, data: values, files: source.files }), error);
+  assert.throws(() => apply({ ...action, changes: { number: "" } }), error);
+  for (const number of [undefined, "  "]) {
+    assert.throws(() => apply({ ...action, changes: { kind: "unknown", number } }), error);
+  }
+  assert.throws(() => apply({ ...action, lineChanges: [{ index: 0, changes: { quantity: "" } }] }), error);
+  const whitespace = { description: "Pin", quantity: " " };
+  assert.throws(() => apply({ ...action, lineChanges: [{ index: 0, changes: whitespace }] }), error);
+  assert.deepEqual(apply(action).data, { kind: "unknown", number: "", lines: [{ description: "Pin", quantity: "" }] });
+  assert.equal(correctObservation(doc, doc.data, doc.files, undefined, new Set(["/amount"])), undefined);
+});
+
+test("review can address 200 aligned rows but can only keep 100", () => {
+  const lines = Array.from({ length: 200 }, () => ({ description: "" }));
+  const { source, apply } = partial({ kind: "invoice", lines }, lines.map((_, i) => `/lines/${i}/description`));
+  const discard = correctObservation(source, { kind: "invoice", lines: [] }, source.files)!;
+  assert.deepEqual(apply(discard).data.lines, []);
+  const indices = Array.from({ length: 100 }, (_, i) => i * 2 + 1);
+  const values = { ...source.data, lines: indices.map((i) => ({ description: String(i) })) };
+  const keep = correctObservation(source, values, source.files, indices)!;
+  assert.equal(keep.lineChanges?.at(-1)?.index, 199);
+  assert.deepEqual(apply(keep).data, values);
+  assert.throws(() => apply({ ...keep, addedLines: [{ description: "Extra" }] }), { code: "document-over-limit" });
 });

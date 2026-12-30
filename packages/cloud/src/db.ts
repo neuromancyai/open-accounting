@@ -1,51 +1,63 @@
 import { workTables, upgradeWork, direct, human, saveRevision, RecognitionRow } from "./workTables.js";
+import { loadSeriesHistory, versionSeries, legacySeriesByRecord } from "./numberSeriesHistory.js";
 import { queueRecognition } from "./recognition.js";
+import { checkNewContact } from "./contactRegistry.js";
 import { commandResult, evidenceContext, evidenceEffect, simulate, WorkCommand } from "@open-accounting/ontology";
 import { randomUUID } from "node:crypto";
-import { defineEntity, p, LockMode, type InferEntity } from "@mikro-orm/core";
+import { defineEntity, p, raw, LockMode, type InferEntity } from "@mikro-orm/core";
 import { MikroORM, type EntityManager } from "@mikro-orm/mariadb";
 import {
   execute,
   processEvidence,
   evidenceTranscriptions,
+  withoutRemovedEvidence,
+  unresolvedAfterCorrection,
   EvidenceAction,
   emptyEvidence,
   type EvidenceEntry,
   type EvidenceState,
-  type RecognitionData,
-  issue,
-  Sale,
+  type Observation,
   saveContact,
+  BankAccounts,
+  publishedBankAccounts,
+  pinDocumentLinks,
   documentRows,
   type ContactInput,
+  Contact,
+  type EconomicSubject,
+  registeredContact,
   type SupportingDocument,
   profile,
   openBusiness,
   completeDeclaration,
   declarationRequirements,
   updateVatHistory,
+  periodsOf,
+  VatSettings,
   Dic,
   documentRegistration,
   parseContract,
-  type NewCompany,
   type Book,
   Company,
   type Invoice,
   type Advance,
   NumberSeries,
   defaultSeries,
+  pinNumberSeries,
+  numberSeriesSnapshot,
   type ReceivedInvoice,
   type Settlement,
 } from "@open-accounting/ontology";
 import type { CompanyLookup } from "./ares.js";
-import { confirmedCompany, InitialSubject, Onboarding } from "./onboarding.js";
+import type { VatLookup } from "./vatRegistry.js";
+import { confirmedCompany, SubjectInput, Onboarding } from "./onboarding.js";
 import { z } from "zod";
 import type { Context, Mutation, Session, Workspace, DocumentSettings, Upload, FileInfo } from "./api.js";
 import { createHash } from "node:crypto";
-import { RendererBusy, renderTemplate } from "./templates.js";
-async function processTemplate(bytes: Buffer, invoice?: Invoice) {
+import { RendererBusy, renderTemplate, layouts, isBuiltin, builtinTemplate } from "@open-accounting/render";
+export async function processTemplate(...args: Parameters<typeof renderTemplate>) {
   try {
-    return await renderTemplate(bytes, invoice);
+    return await renderTemplate(...args);
   } catch (e) {
     if (e instanceof RendererBusy) throw new HttpError(503, "renderer-busy");
     throw new HttpError(422, "invalid-template");
@@ -73,6 +85,7 @@ export const User = defineEntity({
     firstName: p.string().length(80).nullable(),
     lastName: p.string().length(80).nullable(),
     created: when(),
+    lastLoginAt: when().nullable().index(),
   },
 });
 export type Account = InferEntity<typeof User>;
@@ -122,8 +135,16 @@ export const AuthSession = defineEntity({
     activeUntil: when(),
   },
 });
+// Validate the VAT fields inside each period without restricting other identity or document settings.
+const subjectVat = z.object({ periods: z.array(VatSettings).min(1) });
+const vatSchema = JSON.stringify(z.toJSONSchema(subjectVat, { io: "input" }));
+const vatCheck = {
+  name: "subject_vat_filing_period",
+  expression: `JSON_SCHEMA_VALID('${vatSchema}', identity)`,
+};
 export const Subject = defineEntity({
   name: "Subject",
+  checks: [vatCheck],
   properties: {
     id: id(),
     identity: p.json<Company & { documents?: DocumentSettings }>(),
@@ -138,20 +159,53 @@ export const Membership = defineEntity({
     role: p.enum(["owner", "accountant", "reader"] as const),
   },
 });
+export const EconomicSubjectRow = defineEntity({
+  name: "EconomicSubject",
+  properties: {
+    id: id(),
+    ico: p.string().length(8).unique(),
+    dic: p.string().length(12).nullable().index(),
+    registry: p.json<EconomicSubject["registry"]>(),
+  },
+});
 export const ContactRow = defineEntity({
   name: "AddressContact",
   properties: {
     id: id(),
     subject: p.manyToOne(Subject).mapToPk(),
-    details: p.json<ContactInput>(),
+    economicSubject: p.manyToOne(EconomicSubjectRow).mapToPk().nullable(),
+    details: p.json<Partial<Omit<Contact, "id">>>(),
+    deletedAt: when().nullable(),
   },
 });
+
+// Linked entries own only private data. Preserve any legacy identities in existing records.
+export function storedContact({ economicSubjectId, ...contact }: Omit<Contact, "id">) {
+  const { people, bankAccounts, revision } = contact;
+  return {
+    economicSubject: economicSubjectId ?? null,
+    details: economicSubjectId ? { people, bankAccounts, revision } : contact,
+  };
+}
+
+export async function readContacts(em: EM, rows: InferEntity<typeof ContactRow>[]): Promise<Contact[]> {
+  const ids = rows.flatMap((row) => row.economicSubject ? [row.economicSubject] : []);
+  const subjects = ids.length ? await em.find(EconomicSubjectRow, { id: { $in: ids } }) : [];
+  const byId = new Map(subjects.map((row) => [row.id, registeredContact(row)]));
+  return rows.map(({ id, economicSubject, details }) => Contact.parse({
+    ...details, ...(economicSubject && byId.get(economicSubject)), id, revision: details.revision ?? 1,
+  }));
+}
+// Legacy PDFs use the record ID directly and participate in the evidence backfill.
+// Keep new, invoice-only attachments outside that namespace even after an upgrade.
+export const attachmentPrefix = "attachment:";
 export const FileRow = defineEntity({
   name: "DocumentFile",
   properties: {
     id: id(),
     subject: p.manyToOne(Subject).mapToPk(),
     source: p.string().length(100).nullable(),
+    templateName: p.string().length(120).nullable(),
     name: p.string().length(128),
     size: p.integer(),
     contents: p.blob().columnType("mediumblob"),
@@ -205,6 +259,7 @@ export async function connect(url: string) {
       Membership,
       RecordRow,
       FileRow,
+      EconomicSubjectRow,
       ContactRow,
       EvidenceRow,
       ...workTables,
@@ -215,10 +270,16 @@ export type Database = Awaited<ReturnType<typeof connect>>;
 
 // Additive upgrade for databases initialized before the profile wizard.
 export async function upgradeProfiles(db: Database) {
-  await db.em.fork().execute(`ALTER TABLE account_user
-    ADD COLUMN IF NOT EXISTS first_name VARCHAR(80) NULL,
-    ADD COLUMN IF NOT EXISTS last_name VARCHAR(80) NULL`);
   const em = db.em.fork();
+  await upgradeVatPeriods(em);
+  await em.execute(`ALTER TABLE account_user
+    ADD COLUMN IF NOT EXISTS first_name VARCHAR(80) NULL,
+    ADD COLUMN IF NOT EXISTS last_name VARCHAR(80) NULL,
+    ADD COLUMN IF NOT EXISTS last_login_at BIGINT NULL,
+    ADD INDEX IF NOT EXISTS account_user_last_login_at_index (last_login_at)`);
+  // Registration signed the user in. Later logins were not recorded before this upgrade.
+  await em.execute(`UPDATE account_user u SET last_login_at = u.created
+    WHERE u.last_login_at IS NULL AND EXISTS (SELECT 1 FROM passkey k WHERE k.user_id = u.id)`);
   await upgradeWork(em);
   await em.execute(`CREATE TABLE IF NOT EXISTS evidence_event (
  seq int AUTO_INCREMENT PRIMARY KEY,subject_id varchar(64) NOT NULL,user_id varchar(64) NOT NULL, created bigint NOT NULL, request varchar(64) NOT NULL, action json NOT NULL,
@@ -226,13 +287,47 @@ export async function upgradeProfiles(db: Database) {
   await em.execute(`CREATE TABLE IF NOT EXISTS address_contact (
  id varchar(64) PRIMARY KEY, subject_id varchar(64) NOT NULL, details json NOT NULL,
  FOREIGN KEY(subject_id) REFERENCES subject(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await em.execute(`CREATE TABLE IF NOT EXISTS economic_subject (
+ id varchar(64) PRIMARY KEY, ico varchar(8) NOT NULL UNIQUE, dic varchar(12) NULL, registry json NOT NULL,
+ INDEX (dic)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await em.execute(`ALTER TABLE address_contact ADD COLUMN IF NOT EXISTS economic_subject_id varchar(64) NULL
+    REFERENCES economic_subject(id)`);
+  await em.execute(`ALTER TABLE address_contact ADD COLUMN IF NOT EXISTS deleted_at bigint NULL`);
   await em.execute(`CREATE TABLE IF NOT EXISTS document_file (
  id varchar(64) PRIMARY KEY, subject_id varchar(64) NOT NULL, source varchar(100) NULL,
  name varchar(128) NOT NULL, size int NOT NULL,contents mediumblob NOT NULL,
  FOREIGN KEY(subject_id) REFERENCES subject(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await em.execute("ALTER TABLE document_file ADD COLUMN IF NOT EXISTS template_name VARCHAR(120) NULL");
   await backfillReceivedFiles(em);
 }
 export type EM = EntityManager;
+
+export async function upgradeVatPeriods(em: EM) {
+  // Only the opening date was a placeholder. Later dates are recorded changes.
+  await em.execute(`UPDATE subject SET identity = JSON_SET(identity, '$.periods[0].from', NULL)
+    WHERE JSON_VALUE(identity, '$.periods[0].from') = CONCAT(year, '-01-01')`);
+  const existing = await em.execute(
+    `SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
+     WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'subject' AND CONSTRAINT_NAME = ?`,
+    [vatCheck.name],
+  );
+  if (existing.length) return;
+
+  await em.transactional(async (tx) => {
+    const subjects = await tx.find(Subject, { [raw(vatCheck.expression)]: 0 }, lock);
+    for (const unit of subjects) {
+      const { identity } = unit;
+      // Pre-wizard books have the implicit payer history supplied by periodsOf.
+      const periods = identity.periods?.map((row) => row.vatStatus === "payer"
+        ? { ...row, vatFilingPeriod: row.vatFilingPeriod ?? "monthly" }
+        : row) ?? periodsOf(identity);
+      subjectVat.parse({ periods });
+      unit.identity = { ...identity, periods };
+    }
+  });
+  await em.execute(`ALTER TABLE subject ADD CONSTRAINT ${vatCheck.name} CHECK (${vatCheck.expression})`);
+}
+
 // Keep the bytes in document_file. A legacy attachment has no uploader metadata.
 // The record's account satisfies the FK, while replay identifies the migration as the actor.
 export async function backfillReceivedFiles(em: EM) {
@@ -270,30 +365,54 @@ export async function session(em: EM, account: Account): Promise<Session> {
   };
 }
 
-export async function onboard(em: EM, account: Account, raw: unknown, lookup: CompanyLookup) {
+function defaultDocuments(): DocumentSettings {
+  return { series: defaultSeries().map((rule) => ({ ...rule, version: 1 })), layout: "classic" };
+}
+
+async function prepareSubject(company: NonNullable<Onboarding["company"]>, lookup: CompanyLookup, vatLookup: VatLookup, prefix: "" | "/company") {
+  const verified = await confirmedCompany(company, lookup, prefix);
+  // Only prefill on creation, outside the write transaction. VAT group accounts
+  // cannot be attributed to individual members, and an outage must not block setup.
+  const result = verified.dic ? await vatLookup(verified.dic).catch(() => undefined) : undefined;
+  const vat = result?.dic === verified.dic ? result : undefined;
+  const bankAccounts = vat?.type === "payer" ? publishedBankAccounts(vat, randomUUID) : [];
+  if ("periods" in verified) return { identity: verified, bankAccounts };
+
+  const { declaration, ...identity } = verified;
+  const settings = vat?.type === "payer" || vat?.type === "vat-group"
+    ? { vatStatus: "payer", vatFilingPeriod: "monthly" } as const
+    : { vatStatus: vat?.type === "identified-person" ? "identified-person" : "non-payer" } as const;
+  const initial = openBusiness.run({ ...identity, periods: [{ from: null, ...declaration, ...settings }] });
+  const vatReview: Company["vatReview"] = { source: vat ? "registry" : "fallback" };
+  return { identity: { ...initial, vatReview }, bankAccounts };
+}
+
+export async function onboard(em: EM, account: Account, raw: unknown, lookup: CompanyLookup, vatLookup: VatLookup) {
   const input = parseContract(Onboarding, raw, (path) => (path[0] === "company" ? openBusiness.id : undefined));
-  if (input.company) input.company = await confirmedCompany(input.company, lookup, "/company");
+  const subject = input.company && await prepareSubject(input.company, lookup, vatLookup, "/company");
   return em.transactional(async (tx) => {
     const user = await tx.findOneOrFail(User, { id: account.id }, { ...lock, refresh: true });
     check(!user.firstName && !user.lastName, 409, "already-onboarded");
     const hasSubject = (await tx.count(Membership, { user: user.id })) > 0;
     // Accounts with memberships predating profiles keep their books.
-    check(hasSubject ? !input.company : !!input.company, 409, "subject-state-changed");
+    check(hasSubject ? !subject : !!subject, 409, "subject-state-changed");
     user.firstName = input.profile.firstName;
     user.lastName = input.profile.lastName;
-    if (input.company) await persistSubject(tx, user, input.company);
+    if (subject) await persistSubject(tx, user, subject);
     return session(tx, user);
   });
 }
-export async function createSubject(em: EM, account: Account, raw: unknown, lookup: CompanyLookup) {
-  const input = parseContract(InitialSubject, raw, openBusiness.id);
-  return persistSubject(em, account, await confirmedCompany(input, lookup, ""));
+export async function createSubject(em: EM, account: Account, raw: unknown, lookup: CompanyLookup, vatLookup: VatLookup) {
+  const input = parseContract(SubjectInput, raw, openBusiness.id);
+  return persistSubject(em, account, await prepareSubject(input, lookup, vatLookup, ""));
 }
-async function persistSubject(em: EM, account: Account, identity: NewCompany) {
-  const unit = em.create(Subject, { id: randomUUID(), identity, year });
+async function persistSubject(em: EM, account: Account, { identity, bankAccounts }: Awaited<ReturnType<typeof prepareSubject>>) {
+  const documents = bankAccounts.length ? { ...defaultDocuments(), bankAccounts } : undefined;
+  const unit = em.create(Subject, { id: randomUUID(), identity: documents ? { ...identity, documents } : identity, year });
   em.create(Membership, { subject: unit.id, user: account.id, role: "owner" });
   await em.flush();
   direct(em, account, unit.id, "company", unit.id, null, identity);
+  if (documents) direct(em, account, unit.id, "settings", unit.id, null, documents);
   await em.flush();
   return context(unit, "owner");
 }
@@ -309,23 +428,42 @@ async function changeSettings(em: EM, account: Account, subject: string, update:
   });
 }
 const Documents = z
-  .object({ series: NumberSeries, layout: z.enum(["classic", "modern"]), templateId: z.uuid().optional() })
+  .object({ series: NumberSeries, layout: z.enum(layouts), templateId: z.uuid().optional() })
   .strict();
 export function updateDocuments(em: EM, account: Account, subject: string, input: unknown) {
   return em.transactional(async (tx) => {
     const current = await workspace(tx, account, subject, true);
     check(current.role === "owner", 403, "owner-required");
     const patch = parseContract(
-      z.union([Documents, Documents.pick({ series: true }), Documents.omit({ series: true })]),
+      z.union([
+        Documents,
+        Documents.pick({ series: true }).extend({
+          previous: z.array(z.object({ id: z.string(), version: z.int().positive() })).max(100).optional(),
+        }),
+        Documents.omit({ series: true }),
+        z.strictObject({ bankAccounts: BankAccounts }),
+      ]),
       input,
       (path) => (path[0] === "series" ? "cz.document.number" : undefined),
     );
     const unit = await tx.findOneOrFail(Subject, { id: subject });
     // Change just the selected tab under the same lock as the other subject preferences.
-    const documents: DocumentSettings =
-      "layout" in patch
-        ? { series: current.documents.series, ...patch }
-        : { ...current.documents, series: patch.series };
+    const { previous, ...changes } = { previous: undefined, ...patch };
+    const documents: DocumentSettings = { ...current.documents, ...changes };
+    if ("series" in patch) {
+      const active = current.documents.series;
+      // The form replaces the entire ordered list, including any removed rules.
+      if (previous) check(previous.length === active.length && previous.every(({ id, version }, i) =>
+        active[i].id === id && active[i].version === version), 409, "series-changed");
+      const byId = new Map(active.map((rule) => [rule.id, rule.version]));
+      for (const rule of patch.series) {
+        if (rule.version !== undefined) check(byId.get(rule.id) === rule.version, 409, "series-changed");
+      }
+      const adding = patch.series.some((rule) => !byId.has(rule.id));
+      const versions = adding ? (await loadSeriesHistory(tx, subject, active)).versions : undefined;
+      documents.series = versionSeries(active, patch.series, versions);
+    }
+    if ("layout" in patch && !patch.templateId) delete documents.templateId;
     if (documents.templateId)
       check(
         current.files.some((f) => f.id === documents.templateId && f.source === null),
@@ -363,7 +501,7 @@ export async function changeVat(em: EM, account: Account, subject: string, input
   let confirmedDic: string | undefined;
   const kind = identity.kind ?? "company";
   if (
-    !identity.dic &&
+    !identity.dic && !change.dic &&
     declarationRequirements.run(
       kind,
       identity.periods?.[0]?.regime,
@@ -384,37 +522,87 @@ export async function subjectAccess(em: EM, account: Account, subject: string, w
   const unit = await em.findOneOrFail(Subject, { id: subject }, writing ? lock : {});
   return { role: grant.role, unit };
 }
+// A file belongs to its original upload. Other descriptions can reference it without owning it.
+// The most recent review also accounts for restorations recorded by earlier versions.
+export async function removedEvidence(em: EM, subject: string) {
+  const rows = await em.execute<{ document: string; file: string | null }[]>(
+    `SELECT e.request AS document, JSON_VALUE(e.action, '$.file.id') AS file
+       FROM evidence_event e
+       JOIN (
+         SELECT JSON_VALUE(action, '$.document') AS document, MAX(seq) AS latest
+           FROM evidence_event WHERE subject_id = ? AND JSON_VALUE(action, '$.type') = 'review'
+           GROUP BY JSON_VALUE(action, '$.document')
+       ) reviews ON reviews.document = e.request
+       JOIN evidence_event r ON r.seq = reviews.latest
+       WHERE e.subject_id = ? AND JSON_VALUE(r.action, '$.status') = 'archived'`,
+    [subject, subject],
+  );
+  return {
+    documents: new Set(rows.map(({ document }) => document)),
+    files: new Set(rows.flatMap(({ file }) => file ? [file] : [])),
+  };
+}
 export async function workspace(em: EM, account: Account, subject: string, writing = false): Promise<Workspace> {
   const { role, unit } = await subjectAccess(em, account, subject, writing);
   const rows = await em.find(RecordRow, { subject }, { orderBy: { seq: "asc" } });
+  // Keep mutable preferences out of the trading identity frozen on each document.
+  const { documents = defaultDocuments(), ...company } = unit.identity;
+  const saved = parseContract(NumberSeries, documents.series, "cz.document.number");
+  const legacy = rows.some(({ result }) =>
+    "numberSeriesId" in result && result.numberSeriesId && !result.numberSeriesVersion);
+  const history = legacy || (unit.identity.documents && saved.some((rule) => !rule.version))
+    ? await loadSeriesHistory(em, subject, saved) : undefined;
+  const series = history?.current ?? saved.map((rule) => ({ ...rule, version: rule.version ?? 1 }));
+  const originalSeries = legacy && history ? await legacySeriesByRecord(em, subject, history) : undefined;
   const supporting: SupportingDocument[] = [];
+  let issuedRecordOrder: string[] | undefined;
   const advances: Advance[] = [];
   const invoices: Invoice[] = [],
     receipts: Settlement[] = [],
     purchases: ReceivedInvoice[] = [];
-  for (const { result } of rows) {
-    if ("referenceNumbers" in result) supporting.push(result);
-    else if ("direction" in result) advances.push(result);
-    else if ("supplier" in result) purchases.push(result);
+  for (const row of rows) {
+    let result = row.result;
+    if (originalSeries && !("reference" in result) && result.numberSeriesId && !result.numberSeriesVersion) {
+      const id = result.numberSeriesId;
+      const rule = originalSeries.get(result.id)?.find((r) => r.id === id);
+      if (rule) {
+        const kind = "kind" in result ? result.kind : "direction" in result ? "advance" : "invoice";
+        const before = { company, invoices, receipts, purchases, advances, supporting, issuedRecordOrder };
+        // Project a copy only. Never rewrite a previously issued document when loading it.
+        result = { ...result, ...numberSeriesSnapshot(before, rule, kind, result) };
+      }
+    }
+    if ("direction" in result) {
+      if ("referenceNumbers" in result) supporting.push(result);
+      else advances.push(result);
+      if (result.direction === "issued") {
+        issuedRecordOrder ??= invoices.map((i) => i.id);
+        issuedRecordOrder.push(result.id);
+      }
+    } else if ("supplier" in result) purchases.push(result);
     else if ("reference" in result) receipts.push(result);
-    else invoices.push(result);
+    else {
+      invoices.push(result);
+      issuedRecordOrder?.push(result.id);
+    }
   }
-  // Keep mutable preferences out of the trading identity frozen on each document.
-  const { documents = { series: defaultSeries(), layout: "classic" }, ...company } = unit.identity;
-  const contacts = (await em.find(ContactRow, { subject })).map(({ id, details }) => ({ ...details, id }));
+  const contacts = await readContacts(em, await em.find(ContactRow, { subject, deletedAt: null }));
   const files = (
     await em.find(
       FileRow,
       { subject, $or: [{ source: null }, { source: { $nin: ["intake"] } }] },
-      { fields: ["id", "name", "size", "source"] },
+      { fields: ["id", "name", "size", "source", "templateName"] },
     )
-  ).map(({ id, name, size, source }) => ({ id, name, size, source: source ?? null }));
+  ).map(({ id, name, size, source, templateName }): FileInfo => source?.startsWith(attachmentPrefix)
+    ? { id, name, size, source: source.slice(attachmentPrefix.length), attachmentOnly: true }
+    : { id, name, size, source: source ?? null, ...(templateName && { templateName }) });
+  const removed = files.some((f) => f.source !== null) ? await removedEvidence(em, subject) : undefined;
   return {
     role,
-    documents,
+    documents: { ...documents, series },
     contacts,
-    files,
-    book: { company, invoices, receipts, purchases, advances, supporting },
+    files: removed ? files.filter((f) => !removed.files.has(f.id)) : files,
+    book: { company, invoices, receipts, purchases, advances, supporting, issuedRecordOrder },
   };
 }
 export async function apply(
@@ -447,7 +635,7 @@ export async function apply(
       check(old.user === account.id && old.payload === payload, 409, "request-id-reused");
       return current;
     }
-    const persistRecord = (result: ReturnType<typeof commandResult>) =>
+    const persistRecord = (result: ReturnType<typeof commandResult>) => {
       tx.create(RecordRow, {
         created: Date.now(),
         subject,
@@ -457,6 +645,7 @@ export async function apply(
         payload,
         result,
       });
+    };
     if (evidenceId) {
       // Immediate and staged saves use the same financial operation and ordinary evidence link.
       // Keep the original file in intake and persist both effects under one request/transaction.
@@ -465,7 +654,12 @@ export async function apply(
       const operation = parseContract(WorkCommand, { type: command?.type, data: command?.data, evidenceId });
       const change = { title: operation.type, sources: [evidenceId], operations: [{ id, command: operation }] };
       const evidence = await readEvidence(tx, subject, current.book);
-      const trial = simulate.run({ ...current, evidence }, change, account.id, Date.now());
+      const trial = simulate.run(
+        { ...current, evidence, bankAccounts: current.documents.bankAccounts, series: current.documents.series },
+        change,
+        account.id,
+        Date.now(),
+      );
       persistRecord(trial.records[0].result);
       for (const entry of trial.entries)
         tx.create(EvidenceRow, { subject, user: account.id, request: entry.id, created: entry.at, action: entry.action });
@@ -480,13 +674,10 @@ export async function apply(
     const book: Book = execute(current.book, command);
     const result = commandResult(book, command.type);
     if (!("reference" in result)) {
+      pinNumberSeries(current.book, current.documents.series, command, result);
       const party = "party" in result ? result.party : "buyer" in result ? result.buyer : result.supplier;
-      if (party.contactId)
-        check(
-          current.contacts.some((c) => c.id === party.contactId),
-          422,
-          "unknown-contact",
-        );
+      const direction = "direction" in result ? result.direction : "buyer" in result ? "issued" : "received";
+      pinDocumentLinks(party, direction, result, current.contacts, current.documents.bankAccounts ?? []);
     }
     let attachment: FileInfo | undefined;
     if (uploaded) {
@@ -512,7 +703,7 @@ export async function apply(
         ...(sourceSupply && { supplyId: sourceSupply }),
       }),
     );
-    if (sourceSupply || attachment) {
+    if (sourceSupply || (attachment && !attachment.attachmentOnly)) {
       let state = await readEvidence(tx, subject, current.book);
       if (sourceSupply) {
         check(command.type === "issue" || command.type === "receive", 422, "document-link");
@@ -522,7 +713,8 @@ export async function apply(
           record: result.id,
         });
       }
-      if (attachment && digest) appendReceived(tx, account, subject, book, state, attachment, digest);
+      if (attachment && !attachment.attachmentOnly && digest)
+        appendReceived(tx, account, subject, book, state, attachment, digest);
     }
     persistRecord(result);
     return { ...current, book, files: attachment ? [...current.files, attachment] : current.files };
@@ -532,21 +724,26 @@ export async function apply(
 export function putContact(em: EM, account: Account, subject: string, input: unknown) {
   return em.transactional(async (tx) => {
     const state = await workspace(tx, account, subject, true);
-    const { id, contact } = parseContract(z.object({ id: z.uuid().optional(), contact: z.unknown() }).strict(), input);
+    const { id, contact, revision } = parseContract(
+      z.strictObject({ id: z.uuid().optional(), revision: z.int().positive().optional(), contact: z.unknown() }), input,
+    );
+    const previous = state.contacts.find((c) => c.id === id);
+    if (revision) check(previous?.revision === revision, 409, "stale-contact");
     const details = saveContact.run(state.contacts, contact as ContactInput, id);
+    if (!previous) await checkNewContact(tx, details);
     const key = id ?? randomUUID();
     if (id) {
-      const row = await tx.findOne(ContactRow, { subject, id });
+      const row = await tx.findOne(ContactRow, { subject, id, deletedAt: null });
       check(row, 404, "unknown-contact");
-      row.details = details;
-    } else tx.create(ContactRow, { id: key, subject, details });
+      row.details = storedContact(details).details;
+    } else tx.create(ContactRow, { id: key, subject, ...storedContact(details) });
     direct(
       tx,
       account,
       subject,
       "contact",
       key,
-      state.contacts.find((c) => c.id === key) ?? null,
+      previous ?? null,
       {
         id: key,
         ...details,
@@ -555,6 +752,20 @@ export function putContact(em: EM, account: Account, subject: string, input: unk
       { type: "contact", id, data: details },
     );
     return { ...state, contacts: [...state.contacts.filter((c) => c.id !== key), { id: key, ...details }] };
+  });
+}
+export function deleteContact(em: EM, account: Account, subject: string, contactId: string, input: unknown) {
+  return em.transactional(async (tx) => {
+    const state = await workspace(tx, account, subject, true);
+    const id = parseContract(z.uuid(), contactId);
+    const { revision } = parseContract(z.strictObject({ revision: z.int().positive() }), input);
+    const previous = state.contacts.find((contact) => contact.id === id);
+    check(previous, 404, "unknown-contact");
+    check(previous.revision === revision, 409, "stale-contact");
+    // Keep the address book row available to documents linked to a specific revision.
+    tx.getReference(ContactRow, id).deletedAt = Date.now();
+    direct(tx, account, subject, "contact-removed", id, previous, null);
+    return { ...state, contacts: state.contacts.filter((contact) => contact.id !== id) };
   });
 }
 const fileSchema = z.object({
@@ -579,8 +790,15 @@ function readUpload(input: Upload, kind: "zip" | "pdf") {
     );
   return { name, contents };
 }
-function persistFile(tx: EM, subject: string, source: string | null, file: ReturnType<typeof readUpload>): FileInfo {
-  const info = { id: randomUUID(), source, name: file.name, size: file.contents.length };
+function persistFile(
+  tx: EM, subject: string, source: string | null, file: ReturnType<typeof readUpload>,
+  templateName?: string,
+): FileInfo {
+  const info = { id: randomUUID(), source, name: file.name, size: file.contents.length, ...(templateName && { templateName }) };
+  if (source?.startsWith("purchase/")) {
+    tx.create(FileRow, { ...info, source: attachmentPrefix + source, subject, contents: file.contents });
+    return { ...info, attachmentOnly: true };
+  }
   tx.create(FileRow, { ...info, subject, contents: file.contents });
   if (source !== null) queueRecognition(tx, subject, info.id);
   return info;
@@ -600,9 +818,9 @@ export function attach(em: EM, account: Account, subject: string, input: unknown
         "received-only",
       );
     const file = readUpload(upload, source === null ? "zip" : "pdf");
-    if (source === null) await processTemplate(file.contents);
-    const info = persistFile(tx, subject, source, file);
-    if (source !== null) {
+    const templateName = source === null ? (await processTemplate(file.contents)).templateName : undefined;
+    const info = persistFile(tx, subject, source, file, templateName);
+    if (source !== null && !info.attachmentOnly) {
       const state = await readEvidence(tx, subject, ws.book);
       const digest = createHash("sha256").update(file.contents).digest("hex");
       appendReceived(tx, account, subject, ws.book, state, info, digest);
@@ -616,27 +834,14 @@ export async function fetchFile(em: EM, account: Account, subject: string, id: s
   check(member, 403, "company-access-denied");
   const file = await em.findOne(FileRow, { id, subject });
   check(file, 404, "not-found");
+  if (file.source !== null) check(!(await removedEvidence(em, subject)).files.has(id), 404, "not-found");
   return file;
 }
-export async function previewTemplate(em: EM, account: Account, subject: string, id: string, invoiceId: string) {
-  const file = await fetchFile(em, account, subject, id);
-  check(file.source === null, 404, "unknown-template");
-  const invoice = await em.findOne(RecordRow, { subject, source: invoiceId });
-  check(invoice && "buyer" in invoice.result, 404, "not-found");
-  return processTemplate(Buffer.from(file.contents), invoice.result);
-}
-
-const Example = z.strictObject({ issuer: Company, sale: Sale });
-export async function previewExample(em: EM, account: Account, subject: string, id: string, input: unknown) {
-  const member = await em.findOne(Membership, { subject, user: account.id });
-  check(member?.role === "owner", 403, "owner-required");
-  const { issuer, sale } = parseContract(Example, input);
-  check(!sale.items || sale.items.length <= 100, 422, "invalid-template");
+export async function templateFile(em: EM, subject: string, id: string) {
+  if (isBuiltin(id)) return builtinTemplate(id);
   const file = await em.findOne(FileRow, { subject, id, source: null });
   check(file, 404, "unknown-template");
-  // Use the ordinary calculation contract with a disposable book. This never allocates a number or writes a record.
-  const invoice = issue.run({ company: issuer, invoices: [], receipts: [] }, sale);
-  return processTemplate(Buffer.from(file.contents), invoice);
+  return file.contents;
 }
 
 export async function readEvidence(em: EM, subject: string, book: Book) {
@@ -647,16 +852,56 @@ export async function readEvidence(em: EM, subject: string, book: Book) {
     at: created,
     action,
   }));
-  const results = new Map<string, { at: number; data: RecognitionData }>();
+  const results = new Map<string, { at: number; data: Observation }>();
+  const differences = new Map<string, string[]>();
   const pendingFiles: string[] = [];
   for (const { file, status, result } of await em.find(RecognitionRow, { subject })) {
     if (status === "queued" || status === "processing") pendingFiles.push(file);
-    if (status === "recognized" && result?.status === "recognized") results.set(file, result);
+    if (status !== "recognized" || result?.status !== "recognized") continue;
+    if (!result.comparison) {
+      results.set(file, result);
+      continue;
+    }
+    const { consensus, differences: issues } = result.comparison;
+    // Keep an aligned slot even for a missing row. A user must supply its description or remove it.
+    const { lines, ...header } = consensus;
+    const data: Observation = { kind: "unknown", ...header };
+    if (lines) data.lines = lines.map((line) => ({ description: "", ...line }));
+    results.set(file, { at: result.at, data });
+    if (issues.length) differences.set(file, issues.map((issue) => issue.path));
   }
-  const ctx = { ...evidenceContext(book), transcriptions: evidenceTranscriptions(entries, results) };
-  const state = entries.reduce((s, entry) => processEvidence.run(s, entry, ctx), emptyEvidence());
-  // Only new commands are gated. Historical entries must always be replayable.
-  return pendingFiles.length ? { ...state, pendingFiles } : state;
+  const ctx = { ...evidenceContext(book), transcriptions: evidenceTranscriptions(entries, results), replay: true };
+  const open = new Map<string, string[]>();
+  let state = emptyEvidence();
+  for (const entry of entries) {
+    state = processEvidence.run(state, entry, ctx);
+    const { action } = entry;
+    if (action.type === "upload") {
+      const paths = differences.get(action.file.id);
+      if (!paths) continue;
+      const original = state.documents.at(-1)!;
+      // The legacy IČO-to-DIČ fallback must never supply an answer to a disputed VAT field.
+      for (const key of ["sellerVatId", "buyerVatId", "issuerVatId", "recipientVatId"] as const) {
+        if (paths.includes("/" + key)) delete original.data[key];
+      }
+      // Attached records supply their own identifiers. A late retry preserves existing manual lines.
+      open.set(entry.id, paths.filter((path) => {
+        if (action.record && (path === "/kind" || (path === "/number" && original.data.number))) return false;
+        return !path.startsWith("/lines/") || !!original.data.lines;
+      }));
+    } else if (action.type === "correct") {
+      const paths = open.get(action.document);
+      if (paths?.length) open.set(action.document, unresolvedAfterCorrection(paths, action));
+    } else if (action.type === "revise") {
+      open.delete(action.document);
+    }
+  }
+  // Only new commands are gated. Older events may predate recognition of their source file.
+  for (const doc of state.documents) {
+    const paths = open.get(doc.id);
+    if (paths?.length) doc.unresolved = paths;
+  }
+  return withoutRemovedEvidence(pendingFiles.length ? { ...state, pendingFiles } : state);
 }
 export async function evidence(em: EM, account: Account, subject: string) {
   return em.transactional(async (tx) => {

@@ -21,22 +21,34 @@ export const DetailHeading = styled("div")({
   justifyContent: "space-between",
   padding: "0 20px",
   borderBottom: border,
-  "& .record": { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, fontWeight: 650, fontSize: 16 },
+  "& .record": {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 12,
+    minWidth: 0,
+    overflowWrap: "anywhere",
+    fontWeight: 650,
+    fontSize: 16,
+  },
   "@media (max-width: 1050px)": { padding: "0 12px" },
   "@media (max-width: 720px)": { display: "block", padding: 0, "& .record": { padding: "12px 14px 4px" } },
 });
 
 export const TabContent = styled("div")({
   minHeight: 148,
-  maxHeight: 210,
+  maxHeight: "clamp(240px, 35dvh, 360px)",
   overflow: "auto",
-  "& .issuer-registration": {
+  "& .issuer-registration, & .internal-note": {
     borderTop: border,
     padding: "8px 16px",
     color: theme.palette.text.secondary,
     fontSize: 13,
     overflowWrap: "anywhere",
   },
+  "& .internal-note": { whiteSpace: "pre-wrap" },
+  "& td.description": { minWidth: 170, whiteSpace: "normal", overflowWrap: "anywhere" },
+  "& td.description small": { display: "block", color: theme.palette.text.secondary, fontSize: 12 },
   [compact]: { minHeight: 125 },
   "@media (max-width: 720px)": { maxHeight: "none" },
 });
@@ -44,20 +56,22 @@ export const TabContent = styled("div")({
 export const InvoiceFacts = styled("div")({
   display: "grid",
   gridTemplateColumns: "1.15fr 1fr 1fr 1fr",
-  padding: "22px 0",
+  padding: "16px 0",
+  overflowWrap: "anywhere",
   fontSize: 13,
   lineHeight: 1.7,
   "& > div": { padding: "0 clamp(12px, 1.5vw, 25px)", minWidth: 0, alignContent: "center" },
   "& > div + div": { borderLeft: border },
-  "& > div:not(.party, .balance) > div": {
+  "& > div:not(.party) > div:not(.tax-group, .balance), & .tax-group > div": {
     display: "flex",
     justifyContent: "space-between",
     gap: 10,
     flexWrap: "wrap",
-    padding: "4px 0",
+    padding: "2px 0",
   },
+  "& .tax-group + .tax-group": { borderTop: border, marginTop: 4, paddingTop: 4 },
   "& span, & .party": { color: theme.palette.text.secondary },
-  "& b": { fontWeight: 600, whiteSpace: "nowrap" },
+  "& b": { fontWeight: 600, fontVariantNumeric: "tabular-nums" },
   "& strong": {
     display: "block",
     fontSize: 16,
@@ -65,11 +79,11 @@ export const InvoiceFacts = styled("div")({
     fontWeight: 650,
     overflowWrap: "anywhere",
   },
-  "& .balance": { textAlign: "right" },
+  "& .balance": { textAlign: "right", marginTop: 4 },
   "& .balance strong": { fontSize: 21, lineHeight: 1.4, margin: "0 0 8px", letterSpacing: -0.5 },
   "& .balance .tinted": { padding: "5px 13px", backgroundColor: "#eeedff", fontSize: 13 },
   "& .balance .tinted:hover": { backgroundColor: "#e3e1ff" },
-  [compact]: { padding: "14px 0", "& > div:not(.party, .balance) > div": { padding: "2px 0", gap: 4 } },
+  [compact]: { padding: "12px 0" },
   "@media (max-width: 1050px)": {
     gridTemplateColumns: "1.2fr 1fr 1fr 1fr",
     fontSize: 12,
@@ -83,7 +97,7 @@ export const InvoiceFacts = styled("div")({
     "& > div:nth-child(n + 3)": { borderTop: border },
     "& .party strong, & .balance strong": { fontSize: 15 },
   },
-  "@media (max-width: 450px)": { "& > div": { padding: 10 }, "& > div:not(.party, .balance) > div": { fontSize: 11 } },
+  "@media (max-width: 450px)": { "& > div": { padding: 10 }, "& > div:not(.party) > div": { fontSize: 11 } },
 });
 
 export const RegisterPanel = styled(Paper)({
@@ -95,6 +109,29 @@ export const RegisterPanel = styled(Paper)({
   flex: 1,
   "& > .MuiTableContainer-root": { flex: 1, minHeight: 0 },
   "@media (max-width: 720px)": { flex: "auto", "& > .MuiTableContainer-root": { flex: "auto", maxHeight: "70dvh" } },
+});
+
+export const RegisterFooter = styled("footer")({
+  flexShrink: 0,
+  padding: "8px 18px calc(8px + env(safe-area-inset-bottom))",
+  borderTop: border,
+  containerType: "inline-size",
+  "& .MuiTablePagination-root": { display: "block", padding: 0, border: 0, color: theme.palette.text.secondary },
+  "& .MuiTablePagination-toolbar": { padding: 0, minHeight: 40 },
+  "& .MuiTablePagination-spacer": { display: "none" },
+  "& .MuiTablePagination-selectLabel, & .MuiTablePagination-displayedRows": { fontSize: 13, margin: 0 },
+  "& .MuiTablePagination-input": { fontSize: 13, margin: "0 16px 0 4px", color: theme.palette.text.primary },
+  "& .MuiTablePagination-displayedRows": { marginLeft: "auto", fontVariantNumeric: "tabular-nums" },
+  "& .MuiTablePagination-displayedRows b": { fontWeight: 600, color: theme.palette.text.primary },
+  "& .MuiTablePagination-actions": { marginLeft: 12, display: "flex" },
+  "& .MuiIconButton-root": { padding: 6 },
+  "@media(max-width:720px)": { paddingInline: 10 },
+  "@container (max-width: 530px)": {
+    "& .MuiTablePagination-toolbar": { flexWrap: "wrap", rowGap: 4 },
+    "& .MuiTablePagination-input": { marginRight: 4 },
+    "& .MuiTablePagination-displayedRows": { textAlign: "right", flex: "1 1 54px" },
+    "& .MuiTablePagination-actions": { margin: 0, flexBasis: "100%", justifyContent: "center" },
+  },
 });
 
 export const PurchaseDetail = styled("div")({
@@ -120,4 +157,22 @@ export const AgendaTable = styled(Table)({
   "& tbody .selected": { backgroundColor: "#f0efff" },
   "& tbody tr.selected td": { borderColor: "#dcd9fc" },
   "& tbody tr.selected td:first-child": { boxShadow: `inset 3px 0 ${theme.palette.primary.main}` },
+});
+
+export const CompactTable = styled(AgendaTable)({
+  tableLayout: "fixed",
+  "& th": { height: 38, padding: "5px 10px" },
+  "& td:not(.empty)": { height: 38, padding: "3px 10px", fontSize: 13 },
+  "& th:first-child, & td:first-child": { paddingLeft: 18 },
+  "& th:last-child, & td:last-child": { paddingRight: 14 },
+  "& .truncate": { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  "& .row-actions": { textAlign: "right" },
+  "& .row-actions .MuiSvgIcon-root": { fontSize: 18 },
+  "& .row-actions .MuiIconButton-root": { padding: 6 },
+  "@media (hover: hover) and (pointer: fine)": {
+    "& tbody tr:not(:hover):not(:focus-within) .row-actions .MuiIconButton-root": {
+      opacity: 0,
+      pointerEvents: "none",
+    },
+  },
 });

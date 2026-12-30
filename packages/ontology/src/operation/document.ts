@@ -1,11 +1,12 @@
 import type { Book } from "../entity/book.js";
 import { ContactInput, type Contact, type Party } from "../entity/party.js";
+import { bankAccountKey, type RegisteredBankAccount } from "../entity/bankAccount.js";
 import { SupportingInput, type SupportingDocument, type Direction, type DocumentKind } from "../entity/document.js";
-import { czk, minor } from "../entity/money.js";
+import { czk, minor, signedMinor } from "../entity/money.js";
 import { parseContract, requireFact } from "../diagnostics.js";
 import { law } from "../statutes/index.js";
 import { calculateVat, finalAdvanceBase, supplyTiming } from "../statutes/2004-235.js";
-import { tradingIdentity, documentRegistration, periodAt } from "./subject.js";
+import { tradingIdentity, documentRegistration, needsVatConfirmation, periodAt } from "./subject.js";
 
 export const saveContact = {
   id: "cz.party.contact",
@@ -15,16 +16,60 @@ export const saveContact = {
     const contact = parseContract(ContactInput, input, "cz.party.contact");
     if (contact.ico)
       requireFact(!contacts.some((c) => c.id !== editing && contact.ico === c.ico), "duplicate-contact", "ico");
-    return contact;
+    if (editing) {
+      const previous = contacts.find((c) => c.id === editing);
+      requireFact(previous, "document-link", "id");
+      const original = ContactInput.parse(previous);
+      for (const key of Object.keys(contact) as (keyof ContactInput)[]) {
+        if (key === "people" || key === "bankAccounts" || contact[key] === undefined) continue;
+        requireFact(JSON.stringify(contact[key]) === JSON.stringify(original[key]), "contact-mismatch", key);
+      }
+      return {
+        ...original,
+        people: contact.people ?? original.people,
+        bankAccounts: contact.bankAccounts ?? original.bankAccounts,
+        revision: (previous.revision ?? 1) + 1,
+      };
+    }
+    requireFact(contact.ico, "invalid-ico", "ico");
+    return { ...contact, revision: 1 };
   },
 } as const;
+
+// Pin links on the newly created record only. Replay never consults today's registries.
+export function pinDocumentLinks(
+  party: Party,
+  direction: Direction,
+  payment: { bankAccount?: string; bankAccountId?: string; bankAccountSnapshot?: RegisteredBankAccount },
+  contacts: readonly Contact[],
+  ownAccounts: readonly RegisteredBankAccount[],
+) {
+  const contact = party.contactId ? contacts.find((c) => c.id === party.contactId) : undefined;
+  if (party.contactId || party.contactRevision) {
+    requireFact(
+      contact && contact.name === party.name && contact.seat === party.seat &&
+        contact.ico === party.ico && contact.dic === party.dic &&
+        (!party.contactRevision || party.contactRevision === (contact.revision ?? 1)),
+      "contact-mismatch",
+      "contactId",
+    );
+    party.contactRevision = contact.revision ?? 1;
+  }
+  if (!payment.bankAccountId) return contact;
+  const registry = direction === "issued" ? ownAccounts : contact?.bankAccounts;
+  const bankAccount = registry?.find((a) => a.id === payment.bankAccountId);
+  const key = payment.bankAccount && bankAccountKey(payment.bankAccount);
+  requireFact(bankAccount && key && key === bankAccountKey(bankAccount.number), "bank-account-mismatch", "bankAccount");
+  payment.bankAccountSnapshot = { ...bankAccount };
+  if (bankAccount.currencies) payment.bankAccountSnapshot.currencies = [...bankAccount.currencies];
+  return { contact, bankAccount };
+}
 
 export function sameParty(a: Party, b: Party) {
   if (a.ico && b.ico) return a.ico === b.ico;
   if (a.dic && b.dic) return a.dic === b.dic;
   return a.name === b.name && a.seat === b.seat;
 }
-const signedMinor = (s: string) => (s.startsWith("-") ? -minor(s.slice(1)) : minor(s));
 const signed = (value: bigint) => (value < 0n ? "-" + czk(-value) : czk(value));
 const schema = SupportingInput.superRefine((d, ctx) => {
   if (d.direction === "received" && !d.receivedOn)
@@ -64,12 +109,7 @@ export const recordDocument = {
     const outbound = direction === "issued";
     const company = tradingIdentity(book.company);
     if (outbound) documentRegistration.run(company.registry, company.kind);
-    requireFact(
-      !prior.some((r) => r.direction === direction && r.number === number) &&
-        !(outbound ? book.invoices : (book.purchases ?? [])).some((r) => r.number === number),
-      "duplicate-invoice",
-      "number",
-    );
+    requireFact(!documentNumberTaken(book, direction, data.kind, data), "duplicate-invoice", "number");
     if (data.document)
       requireFact(
         !prior.some((r) => r.direction === "received" && r.document === data.document && sameParty(r.party, party)) &&
@@ -84,9 +124,10 @@ export const recordDocument = {
       requireFact(minor(data.amount) > 0n, "positive-amount", "amount");
       return { ...result, total: czk(minor(data.amount)) };
     }
-    if (outbound)
+    if (outbound) {
+      requireFact(!needsVatConfirmation(book.company, data.taxableOn), "vat-confirmation-required");
       requireFact(periodAt(book.company, data.taxableOn).vatStatus === "payer", "vat-not-applicable", "taxableOn");
-    else requireFact(party.dic, "required-text", "dic");
+    } else requireFact(party.dic, "required-text", "dic");
     const { taxableOn, rate, net } = data;
     if (outbound && data.kind !== "correction") supplyTiming.run(taxableOn, data.issuedOn);
     let base = minor(net),
@@ -167,6 +208,8 @@ export type DocumentRow = {
   amount: string;
   document?: string;
   variableSymbol?: string;
+  bankAccount?: string;
+  bankAccountId?: string;
   description: string;
 };
 export function documentRows(book: Book): DocumentRow[] {
@@ -182,6 +225,8 @@ export function documentRows(book: Book): DocumentRow[] {
       dueOn: i.dueOn,
       amount: i.claim.original,
       variableSymbol: i.variableSymbol,
+      bankAccount: i.bankAccount,
+      bankAccountId: i.bankAccountId,
       description: i.items.map((r) => r.description).join(", "),
     });
   for (const p of book.purchases ?? [])
@@ -196,6 +241,8 @@ export function documentRows(book: Book): DocumentRow[] {
       amount: p.tax.gross,
       document: p.document,
       variableSymbol: p.variableSymbol,
+      bankAccount: p.bankAccount,
+      bankAccountId: p.bankAccountId,
       description: p.lines?.map((l) => l.description).join(", ") ?? p.description,
     });
   for (const a of book.advances ?? [])
@@ -210,6 +257,8 @@ export function documentRows(book: Book): DocumentRow[] {
       amount: a.amount,
       document: a.direction === "received" ? a.document : undefined,
       variableSymbol: a.variableSymbol,
+      bankAccount: a.bankAccount,
+      bankAccountId: a.bankAccountId,
       description: a.description,
     });
   for (const d of book.supporting ?? [])
@@ -224,7 +273,27 @@ export function documentRows(book: Book): DocumentRow[] {
       amount: d.total,
       document: d.document,
       variableSymbol: d.variableSymbol,
+      bankAccount: d.bankAccount,
+      bankAccountId: d.bankAccountId,
       description: d.description,
     });
   return rows;
+}
+
+type Numbered = { number: string; numberSeriesId?: string };
+
+// Advances have their own register. A shared series also reserves numbers across registers.
+export function documentNumberTaken(book: Book, direction: Direction, kind: DocumentKind, data: Numbered) {
+  const invoices = direction === "issued" ? book.invoices : (book.purchases ?? []);
+  const advance = kind === "advance";
+  const matches = (row: Numbered, sameRegister: boolean) =>
+    (sameRegister && row.number === data.number) ||
+    (data.numberSeriesId !== undefined &&
+      row.numberSeriesId === data.numberSeriesId &&
+      row.number.toUpperCase() === data.number.toUpperCase());
+  return (
+    invoices.some((row) => matches(row, !advance)) ||
+    (book.supporting ?? []).some((row) => row.direction === direction && matches(row, !advance)) ||
+    (book.advances ?? []).some((row) => row.direction === direction && matches(row, advance))
+  );
 }

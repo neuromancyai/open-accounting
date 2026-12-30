@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, TextField } from "@mui/material";
+import { useSnackbar } from "notistack";
 import { Link, useBlocker, useLocation } from "react-router";
 import ArrowBack from "@mui/icons-material/ArrowBack";
-import { Brand, CatalogLink, Footer } from "./Launcher.js";
+import { Brand, Footer } from "./Launcher.js";
 import type { AuthMode as Mode } from "./paths.js";
 import KeyIcon from "@mui/icons-material/KeyOutlined";
 import type {
@@ -19,6 +20,7 @@ import { authenticateWithPasskey, createPasskey, PasskeyFailure } from "./passke
 import { Launch, LaunchHeader } from "./Launcher.styles.js";
 import { AccountMain, AccountPanel, AuthContent, AuthFields } from "./Auth.styles.js";
 
+const signInErrorKey = "sign-in-incomplete";
 const titles = {
   "sign-up": "Vytvořit účet",
   "sign-in": "Přihlásit se",
@@ -39,6 +41,7 @@ async function request<K extends keyof AuthApi>(path: K, body: AuthApi[K][0]): P
 }
 
 export function Auth({ mode, done }: { mode: Mode; done: (s: Session) => void }) {
+  const { enqueueSnackbar, closeSnackbar } = useSnackbar();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | PasskeyFailure>("");
   const email = useRef("");
@@ -51,7 +54,8 @@ export function Auth({ mode, done }: { mode: Mode; done: (s: Session) => void })
   const leaving = useRef(false);
   useEffect(() => {
     document.title = titles[mode] + " · Open Accounting";
-  }, [mode]);
+    if (mode === "sign-in") return () => closeSnackbar(signInErrorKey);
+  }, [mode, closeSnackbar]);
   const guard = useBlocker(() => !leaving.current && (busy || !!issuedCodes));
   useEffect(() => {
     if (guard.state === "blocked") guard.reset();
@@ -73,7 +77,11 @@ export function Auth({ mode, done }: { mode: Mode; done: (s: Session) => void })
     try {
       await action();
     } catch (e) {
-      setError(e instanceof PasskeyFailure ? e : errorText(e));
+      if (mode === "sign-in" && e instanceof PasskeyFailure && e.incompleteVerification) {
+        enqueueSnackbar(e.message, { key: signInErrorKey, variant: "error" });
+      } else {
+        setError(e instanceof PasskeyFailure ? e : errorText(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -118,11 +126,10 @@ export function Auth({ mode, done }: { mode: Mode; done: (s: Session) => void })
     <Launch>
       <LaunchHeader>
         <Brand />
-        <CatalogLink />
       </LaunchHeader>
       <AccountMain className="account-page">
         <AccountPanel variant="outlined">
-          {!issuedCodes && (
+          {!issuedCodes && mode !== "sign-in" && (
             <Button component={Link} data-action="close" to="/" startIcon={<ArrowBack />} disabled={busy}>
               {mode === "security" ? "Zpět" : "Úvod"}
             </Button>
@@ -179,7 +186,7 @@ export function Auth({ mode, done }: { mode: Mode; done: (s: Session) => void })
               </>
             ) : mode === "sign-in" ? (
               <>
-                <p>Použijte přístupový klíč uložený v zařízení, telefonu nebo správci hesel.</p>
+                <p>Použijte přístupový klíč uložený v zařízení, telefonu nebo správci hesel</p>
                 <Button
                   variant="contained"
                   data-action="sign-in-passkey"
@@ -319,7 +326,7 @@ export function Auth({ mode, done }: { mode: Mode; done: (s: Session) => void })
                 )}
               </AuthFields>
             )}
-            {busy && <small role="status">Čekám na ověření…</small>}
+            {busy && mode !== "sign-in" && <small role="status">Čekám na ověření…</small>}
             {error && <Alert severity="error">{error instanceof PasskeyFailure ? error.message : error}</Alert>}
             {enroll && error instanceof PasskeyFailure && (
               <small>

@@ -40,8 +40,13 @@ export const Editor = styled("div")({
   "@media(min-width:1051px)": {
     "& .grid.header-fields": { gridTemplateColumns: "repeat(auto-fit,minmax(182px,1fr))" },
   },
-  "& .line": { gridTemplateColumns: "120px minmax(0,1fr) 100px 160px 36px", gap: 12 },
-  "& .line.received": { gridTemplateColumns: "minmax(0,1fr) 110px 180px 36px" },
+  "& .line": {
+    "--fields": "110px minmax(0,1fr) 98px 96px 70px 144px",
+    gridTemplateColumns: "var(--fields) 36px",
+    gap: 9,
+  },
+  "& .line.received": { "--fields": "minmax(0,1fr) 98px 96px 70px 144px" },
+  "& .line.by-line": { gridTemplateColumns: "var(--fields) 90px 36px" },
   "& .attachment": {
     background: "#f7f8ff",
     border: "1px dashed #c3c6ec",
@@ -53,6 +58,7 @@ export const Editor = styled("div")({
   },
   "& .summary": {
     display: "block",
+    whiteSpace: "pre-line",
     textAlign: "right",
     fontSize: 16,
     fontWeight: 600,
@@ -65,11 +71,17 @@ export const Editor = styled("div")({
   "& .help": { color: theme.palette.text.secondary, fontSize: 13 },
   "& .MuiInputBase-root": { fontSize: 14 },
   "& .links": { display: "grid", maxHeight: 180, overflowY: "auto", paddingLeft: 8 },
-  "@media(max-width:1050px)": {
-    "& .line,& .line.received": { gridTemplateColumns: "1fr 1.4fr 38px" },
+  "@media(max-width:1140px)": {
+    "& .line, & .line.by-line": {
+      gridTemplateColumns: "repeat(4, minmax(0, 1fr)) 36px",
+      rowGap: 13,
+      borderTop: border,
+      paddingTop: 16,
+    },
     "& .line>.description": { gridColumn: "span 2" },
-    "& .line.received>.description": { gridColumn: "1/-1" },
-    "& .line>.description, & .line>.type": { gridRow: 1 },
+    "& .line.received>.description": { gridColumn: "span 3" },
+    "& .line>button": { gridRow: 1, gridColumn: 5 },
+    "& .line:not(.by-line)>.price": { gridColumn: "span 2" },
   },
   "@media(max-width:720px)": {
     padding: "16px 12px 32px",
@@ -77,7 +89,13 @@ export const Editor = styled("div")({
     "& .actions": { padding: 16 },
     "& .grid": { gridTemplateColumns: "minmax(0,1fr)" },
     "& h1": { fontSize: 19 },
-    "& .line": { gap: 8 },
+    "& .line, & .line.by-line": { gridTemplateColumns: "repeat(2, minmax(0, 1fr)) 36px", gap: "14px 8px" },
+    "& .line>.description, & .line.received>.description": { gridRow: 1, gridColumn: "1/3" },
+    "& .line>button": { gridColumn: 3 },
+    "& .line.received>.code": { gridColumn: "1/-1" },
+    "& .line>.quantity, & .line>.price": { gridColumnStart: 1 },
+    "& .line>.unit, & .line:not(.received)>.code, & .line>.rate": { gridColumnEnd: "span 2" },
+    "& .line:not(.by-line)>.price": { gridColumn: "1/-1" },
     "& .summary": { fontSize: 14 },
   },
 });

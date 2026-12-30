@@ -12,7 +12,7 @@ import {
   suggestNumber,
   verifyBook,
   updateVatHistory,
-  periodsOf,
+  vatHistoryOf,
 } from "../src/index.js";
 const book: Book = {
   company: { name: "Test", seat: "Brno", dic: "CZ11111111", ico: "11111111", registry: "KS Brno, C 1" },
@@ -70,7 +70,7 @@ test("§ 37a applies a declared tax base once and never treats the request as a 
   assert.throws(() => recordDocument.run(request, { ...tax, issuedOn: "2026-04-04" }), {
     code: "issue-deadline-review",
   });
-  const previous = periodsOf(book.company).map(({ from, vatStatus }) => ({ from, vatStatus }));
+  const previous = vatHistoryOf(book.company);
   assert.throws(
     () => updateVatHistory.run(declared, { previous, periods: [{ from: previous[0].from, vatStatus: "non-payer" }] }),
     { code: "invoiced-vat-status" },
@@ -145,8 +145,7 @@ test("supplier lines reconcile against the supplied total and incoming number, w
   assert.equal(both.receipts.length, 0);
 });
 test("subject contacts can be edited without duplicating an IČO", () => {
-  const input = { ...party, role: "both" as const };
-  const existing = { ...input, id: "799280cc-dee1-4bf8-a38c-f3af271d7bee" };
-  assert.throws(() => saveContact.run([existing], input), { code: "duplicate-contact" });
-  assert.equal(saveContact.run([existing], { ...input, name: "New" }, existing.id).name, "New");
+  const existing = { ...party, id: "799280cc-dee1-4bf8-a38c-f3af271d7bee" };
+  assert.throws(() => saveContact.run([existing], party), { code: "duplicate-contact" });
+  assert.equal(saveContact.run([existing], { ...party, name: "New" }, existing.id).name, "New");
 });

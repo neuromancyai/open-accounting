@@ -184,13 +184,13 @@ test("journal pairs reconcile each supported debit group", () => {
 
 test("caller-defined series and terms can cross the calendar boundary", () => {
   assert.deepEqual(invoiceDefaults(["260100001", "260200999", "260100003", "26011"], "2026-12-26", "2601", 14), {
-    number: "260100004",
+    number: "260100002",
     issuedOn: "2026-12-26",
     suppliedOn: "2026-12-26",
     dueOn: "2027-01-09",
   });
   assert.throws(() => invoiceDefaults([], "2026-12-26", "2601", -1), { code: "invalid-term" });
-  assert.throws(() => invoiceDefaults(["260199999"], "2026-12-26", "2601", 14), { code: "number-series-exhausted" });
+  assert.equal(invoiceDefaults(["260199999"], "2026-12-26", "2601", 14).number, "260100001");
 });
 
 test("older one-item snapshots retain recorded amounts for verification", () => {

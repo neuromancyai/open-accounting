@@ -18,7 +18,7 @@ import { useAppDispatch, api } from "./state.js";
 import { errorText, validationText } from "./messages.js";
 import { docLabel } from "./EvidenceView.js";
 import { Imports } from "./Imports.js";
-import { segments } from "./paths.js";
+import { ordersEnabled, segments } from "./paths.js";
 
 const phases = {
   draft: "Rozpracováno",
@@ -34,6 +34,7 @@ const kinds: Record<string, string> = {
   import: "Zahájení importu",
   cancel: "Zastavení importu",
   contact: "Kontakt",
+  "contact-comment": "Komentář ke kontaktu",
   settings: "Nastavení",
   upload: "Přidání souboru",
   capture: "Nový podklad",
@@ -129,7 +130,7 @@ export function TaskPage() {
     error || (current.error && view ? errorText(current.error) : list.error && !view ? errorText(list.error) : "");
   return (
     <>
-      <Heading context={context} page="task" />
+      <Heading page="task" />
       <Desk data-view="task">
         {taskId || view || phase !== "tasks" ? (
           <Button
@@ -294,7 +295,7 @@ function Review({
             {author.name} · {stamp(w.time)} · verze {w.revision}
           </p>
           {w.snapshot.task && <Link to={root + "/task/" + w.snapshot.task}>Zpět na úkol</Link>}
-          {job && (
+          {job && !detail.sourceRemoved && (
             <a href={"/api/companies/" + context.scope.company + "/imports/" + job + "/source"}>
               Původní soubor · záznam {line}
             </a>
@@ -307,17 +308,19 @@ function Review({
                 : w.snapshot.reason}
             </p>
           )}
-          {change.sources.length > 0 && (
+          {change.sources.length > 0 && library && (
             <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
-              {change.sources.map((s, i) => {
-                const doc = library?.documents.find((d) => d.id === s);
+              {change.sources.map((s) => {
+                const doc = library.documents.find((d) => d.id === s);
+                if (!doc || doc.status === "archived")
+                  return <Chip key={s} label="Odstraněný podklad" size="small" variant="outlined" />;
                 return (
                   <Chip
                     key={s}
                     component={Link}
                     clickable
                     to={root + "/inbox/" + s}
-                    label={doc && library ? docLabel(doc, library) : "Podklad " + (i + 1)}
+                    label={docLabel(doc, library)}
                     size="small"
                     variant="outlined"
                     color="primary"
@@ -335,7 +338,7 @@ function Review({
             <div className="row">
               {[
                 ["Podklady", "inbox"],
-                ["Objednávky", "orders"],
+                ...(ordersEnabled ? [["Objednávky", "orders"]] : []),
                 ["Kontakty", "contacts"],
                 ["Vydat fakturu", segments.invoice + "/new"],
                 ["Přijmout fakturu", segments.purchase + "/new"],
@@ -512,11 +515,7 @@ function Impact({ effect, op, remove }: { effect: Effect; op?: WorkOperation; re
   const title = String(data?.name ?? data?.number ?? item?.number ?? data?.description ?? "");
   const changedContact = effect.kind === "contact" ? (effect.after as Record<string, string>) : null;
   const previous = effect.before as Record<string, string> | null;
-  const fields = { name: "Název", seat: "Sídlo", ico: "IČO", dic: "DIČ", email: "E-mail", role: "Role" };
-  const fieldValue = (k: string, v: string | undefined) =>
-    k === "role" && v
-      ? ({ both: "Odběratel i dodavatel", customer: "Odběratel", supplier: "Dodavatel" } as Record<string, string>)[v]
-      : v || "—";
+  const fields = { name: "Název", seat: "Sídlo", ico: "IČO", dic: "DIČ", email: "E-mail" };
   const tax = data?.tax as { gross?: string; vat?: string } | undefined;
   return (
     <div className="impact">
@@ -548,10 +547,10 @@ function Impact({ effect, op, remove }: { effect: Effect; op?: WorkOperation; re
                 <span>
                   {previous && (
                     <>
-                      <del>{fieldValue(k, previous[k])}</del> →{" "}
+                      <del>{previous[k] || "—"}</del> →{" "}
                     </>
                   )}
-                  {fieldValue(k, changedContact[k])}
+                  {changedContact[k] || "—"}
                 </span>
               </Box>
             ))}

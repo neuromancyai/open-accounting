@@ -5,14 +5,15 @@ import { theme, border, compact } from "./theme.js";
 const headerHeight = 56;
 const sidebarBorder = "1px solid #39455c";
 const sidebarMotion = "210ms cubic-bezier(0.4, 0, 0.2, 1)";
+export const workspaceDrawer = "(max-width: 1280px)";
 
 export const WorkspaceLayout = styled("div")({
   display: "grid",
-  gridTemplateColumns: "auto minmax(0, 1fr)",
+  gridTemplateColumns: "auto auto minmax(0, 1fr)",
   gridTemplateRows: "auto minmax(0, 1fr)",
   height: "100dvh",
   minHeight: 540,
-  "& > main": { gridColumn: 2, minHeight: 0 },
+  "& > main": { gridColumn: 3, gridRow: 2, minHeight: 0 },
   "& .brand": {
     display: "inline-flex",
     alignItems: "center",
@@ -25,7 +26,7 @@ export const WorkspaceLayout = styled("div")({
     whiteSpace: "nowrap",
   },
   "@media (max-width: 720px)": { height: "auto", minHeight: "100dvh" },
-  "&:has([data-document-actions], [data-view=inbox])": { height: "100dvh", minHeight: 0 },
+  "&:has([data-view=documents], [data-contact-actions], [data-view=inbox], [data-view=contact], [data-document-editor][data-direction])": { height: "100dvh", minHeight: 0 },
   "& main > .heading": { margin: "24px 30px 0" },
   [compact]: { "& main > .heading": { margin: "16px 16px 0" } },
   "@media (max-width: 760px)": { "& main > .heading": { margin: "12px 12px 0" } },
@@ -85,7 +86,7 @@ export const SidePanel = styled("aside")({
     "&:hover, &:focus-visible": { background: "#253149", color: "#fff" },
   },
   "& :focus-visible": { outline: "2px solid #b6b1ff", outlineOffset: -2 },
-  "& nav": {
+  "& .sidebar-navigation": {
     flex: 1,
     minHeight: 0,
     overflowY: "auto",
@@ -93,25 +94,6 @@ export const SidePanel = styled("aside")({
     scrollbarColor: "#43506a transparent",
     marginTop: 15,
     marginBottom: 16,
-  },
-  "& nav h2": {
-    position: "relative",
-    whiteSpace: "nowrap",
-    overflow: "hidden",
-    fontSize: 10.5,
-    color: "#98a6bf",
-    textTransform: "uppercase",
-    letterSpacing: 1.5,
-    margin: "16px 12px 6px",
-    "&::after": {
-      content: '""',
-      position: "absolute",
-      left: 0,
-      top: "50%",
-      width: 26,
-      borderTop: sidebarBorder,
-      opacity: 0,
-    },
   },
   "& nav .MuiButton-root": {
     width: "100%",
@@ -139,31 +121,38 @@ export const SidePanel = styled("aside")({
     "@media (prefers-reduced-motion: no-preference)": {
       transition: `width ${sidebarMotion}`,
       "& .sidebar-label": { transition: "opacity 110ms ease-out 85ms" },
-      "& nav h2::after": { transition: "opacity 70ms ease-out" },
       "& .sidebar-toggle svg": { transition: `transform ${sidebarMotion}` },
       '&[data-collapsed="true"]': {
         "& .sidebar-label": { transition: "opacity 75ms ease-out" },
-        "& nav h2::after": { transition: "opacity 100ms ease-out 90ms" },
       },
     },
   },
-  "& kbd": { marginLeft: "auto", color: "#a4b1cc", borderColor: "#45516a" },
   "@media (max-height: 780px)": {
     '&[data-mobile="true"]': { paddingBottom: 12 },
-    "& nav": { marginBlock: 12 },
-    "& nav h2": { marginTop: 12 },
+    "& .sidebar-navigation": { marginBlock: 12 },
     "& nav .MuiButton-root": { paddingBlock: 5 },
+  },
+  "@media (max-width: 475px)": {
+    "&:has(+ #settings-navigation)": {
+      flexShrink: 2,
+      minWidth: 128,
+      paddingInline: 8,
+      "& nav .MuiButton-root": { fontSize: 13, paddingInline: 10 },
+      "& nav .MuiButton-startIcon": { marginRight: 7 },
+      "& .company": { paddingInline: 7, gap: 5 },
+      "& .company > svg:first-child": { display: "none" },
+    },
   },
   '&[data-collapsed="true"]': {
     width: 80,
     "& .sidebar-label": { opacity: 0 },
-    "& nav h2::after": { opacity: 1 },
     "& .sidebar-toggle svg": { transform: "rotate(180deg)" },
   },
 });
 
 export const WorkspaceHeader = styled("header")({
-  gridColumn: 2,
+  gridColumn: "2 / -1",
+  gridRow: 1,
   display: "flex",
   alignItems: "center",
   gap: 8,
@@ -180,7 +169,7 @@ export const WorkspaceHeader = styled("header")({
     fontSize: 13,
     fontWeight: 600,
   },
-  "@media (max-width: 860px)": { padding: "0 12px" },
+  ["@media " + workspaceDrawer]: { padding: "0 12px" },
 });
 
 export const UserActions = styled(Menu)({
@@ -196,13 +185,6 @@ export const UserActions = styled(Menu)({
   "& .MuiListItemIcon-root": { minWidth: 32, color: theme.palette.text.secondary },
 });
 
-export const settingsDrawer = "(max-width: 1050px)";
-export const SettingsBody = styled("div")({
-  display: "flex",
-  flex: 1,
-  minHeight: 0,
-  ["@media " + settingsDrawer]: { flexDirection: "column" },
-});
 export const SettingsPane = styled("div")({
   display: "flex",
   flexDirection: "column",
@@ -211,42 +193,47 @@ export const SettingsPane = styled("div")({
   flex: 1,
   containerType: "inline-size",
 });
-export const SettingsBar = styled("div")({
-  display: "flex",
-  margin: "10px 12px 0",
-  "& .MuiButton-root": { padding: "6px 10px", color: theme.palette.text.primary, fontSize: 16 },
-  "& .MuiButton-startIcon": { color: theme.palette.primary.main },
-});
 export const SettingsLinks = styled("nav")({
-  flex: "none",
+  gridColumn: 2,
+  gridRow: 2,
   width: 210,
+  overflowX: "hidden",
   overflowY: "auto",
   padding: "16px 12px",
   backgroundColor: "white",
   borderRight: border,
-  position: "relative",
-  "& > .MuiIconButton-root": { position: "absolute", top: 13, right: 12 },
-  "& > div:first-of-type h2": { marginTop: 8 },
-  "& h2": {
-    color: theme.palette.text.secondary,
-    textTransform: "uppercase",
-    fontSize: 11,
-    fontWeight: 600,
-    letterSpacing: 1.2,
-    margin: "24px 12px 7px",
-  },
   "& .MuiButton-root": {
     display: "flex",
     justifyContent: "flex-start",
+    minWidth: 0,
+    overflow: "hidden",
+    whiteSpace: "nowrap",
     fontSize: 14,
     fontWeight: 500,
     padding: "8px 14px",
     margin: "2px 0",
     color: "#39465e",
   },
-  "& .MuiButton-startIcon": { color: theme.palette.text.secondary, marginRight: 11 },
+  "& .MuiButton-startIcon": { color: theme.palette.text.secondary, marginRight: 11, flexShrink: 0 },
   "& .MuiButton-startIcon .MuiSvgIcon-root": { fontSize: 19 },
   "& .MuiButton-root[aria-current]": { color: theme.palette.primary.main, backgroundColor: "#eeedff", fontWeight: 600 },
   "& [aria-current] .MuiButton-startIcon": { color: "inherit" },
-  ["@media " + settingsDrawer]: { width: 264, borderRight: 0, "& .MuiButton-root": { paddingBlock: 11 } },
+  "@media (prefers-reduced-motion: no-preference)": {
+    transition: `width ${sidebarMotion}`,
+    "& .sidebar-label": { transition: "opacity 110ms ease-out 85ms" },
+    '&[data-collapsed="true"] .sidebar-label': { transition: "opacity 75ms ease-out" },
+  },
+  '&[data-collapsed="true"]': {
+    width: 64,
+    "& .sidebar-label": { opacity: 0 },
+  },
+  ["@media " + workspaceDrawer]: {
+    minWidth: 0,
+    borderRight: 0,
+  },
+  "@media (max-width: 475px)": {
+    paddingInline: 8,
+    "& .MuiButton-root": { fontSize: 13, paddingInline: 10, whiteSpace: "normal", textAlign: "left" },
+    "& .MuiButton-startIcon": { marginRight: 7 },
+  },
 });

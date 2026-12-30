@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   Alert,
@@ -54,7 +54,7 @@ export function Tasks({ context, source, id, busy, start }: Props) {
   const [deleteRevision, confirmDelete] = useState<number>();
   const { state: locationState } = useLocation();
   const [prompt, type] = useState("");
-  const [sources, choose] = useState<string[]>(source ? [source] : []);
+  const [selected, choose] = useState<string[]>(source ? [source] : []);
   const [status, setStatus] = useState<TaskProgress>("open");
   const [assignees, setAssignees] = useState<string[]>([]);
   const [completion, finish] = useState<TaskOutcome>();
@@ -79,15 +79,21 @@ export function Tasks({ context, source, id, busy, start }: Props) {
   const [storeFile] = api.useProcessEvidenceMutation({ selectFromResult: () => ({}) });
   const gone = current.error && "status" in current.error && current.error.status === 404;
   const task = gone ? undefined : current.currentData?.task;
-  const { currentData: state, refetch } = api.useEvidenceQuery(scope, {
-    skip: !task?.sources.length && !sources.length,
+  const { currentData: state, refetch, isFetching } = api.useEvidenceQuery(scope, {
+    skip: !task?.sources.length && !selected.length,
+    refetchOnMountOrArgChange: true,
   });
+  // A bookmarked task URL can refer to a document that has since been removed.
+  const sources = useMemo(
+    () => selected.filter((id) => state?.documents.some((doc) => doc.id === id && doc.status !== "archived")),
+    [selected, state],
+  );
   // An attachment can arrive via polling while our copy of the library is older.
   const missing = state && task?.sources.find((id) => !state.documents.some((d) => d.id === id));
   useEffect(() => {
     if (missing) void refetch();
   }, [missing, refetch]);
-  const disabled = busy || uploading || isLoading;
+  const disabled = busy || uploading || isLoading || (!!selected.length && isFetching && !state);
   const capacity = 64 - files.length - (task?.sources.length ?? 0);
   const path = root + "/task/";
   const error = gone ? "Úkol už není dostupný" : problem || (current.error && id ? errorText(current.error) : "");
@@ -315,6 +321,7 @@ export function Tasks({ context, source, id, busy, start }: Props) {
             </div>
             <TaskTimeline
               entries={current.currentData?.entries ?? []}
+              sources={task.sources}
               root={root}
               title={task.title}
               evidence={state}

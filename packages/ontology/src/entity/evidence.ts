@@ -100,7 +100,9 @@ const Target = z.discriminatedUnion("type", [
 export type EvidenceTarget = z.infer<typeof Target>;
 const Files = z.array(Id).max(100);
 const Format = z.enum(["order", "order-confirmation", "delivery-note"]);
-const LineIndex = z.int().min(0).max(observationLineLimit - 1);
+// Two reads of up to 100 lines can align into more rows before the user resolves omissions.
+const alignedLineLimit = observationLineLimit * 2;
+const LineIndex = z.int().min(0).max(alignedLineLimit - 1);
 export const EvidenceAction = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("capture"), data: Observation, files: Files }),
   z.strictObject({ type: z.literal("revise"), document: Id, data: Observation, files: Files }),
@@ -119,7 +121,7 @@ export const EvidenceAction = z.discriminatedUnion("type", [
       )
       .max(observationLineLimit)
       .optional(),
-    removedLines: z.array(LineIndex).max(observationLineLimit).optional(),
+    removedLines: z.array(LineIndex).max(alignedLineLimit).optional(),
     addedLines: Observation.shape.lines,
     files: Files,
   }),
@@ -151,6 +153,8 @@ export type EvidenceEntry = {
 export type EvidenceDocument = {
   id: string;
   data: Observation;
+  /** Disputed fields in the original aligned transcription, supplied after history replay. */
+  unresolved?: string[];
   files: string[];
   status: "pending" | "reviewed" | "archived";
   links: EvidenceTarget[];

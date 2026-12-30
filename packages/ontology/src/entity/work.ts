@@ -5,7 +5,9 @@ import { SupportingInput } from "./document.js";
 import { Receipt } from "./payment.js";
 import { AdvanceRequest } from "./advance.js";
 import { ContactInput, type Contact } from "./party.js";
+import type { RegisteredBankAccount } from "./bankAccount.js";
 import type { Book } from "./book.js";
+import type { NumberSeries } from "../operation/numbering.js";
 import { requiredText } from "./primitive.js";
 
 const Id = z.uuid();
@@ -33,7 +35,13 @@ export const ChangeSet = z.strictObject({
   operations: z.array(WorkOperation).max(64),
 });
 export type ChangeSet = z.infer<typeof ChangeSet>;
-export type WorkState = { book: Book; contacts: Contact[]; evidence: EvidenceState };
+export type WorkState = {
+  book: Book;
+  contacts: Contact[];
+  evidence: EvidenceState;
+  bankAccounts?: readonly RegisteredBankAccount[];
+  series?: NumberSeries;
+};
 export type Effect = {
   operation: string;
   kind: string;

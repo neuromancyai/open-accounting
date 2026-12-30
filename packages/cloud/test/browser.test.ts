@@ -1,4 +1,4 @@
-import { text as streamText } from "node:stream/consumers";
+import { buffer as streamBuffer } from "node:stream/consumers";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -7,7 +7,7 @@ import { createApp } from "../src/index.js";
 import { Code, Key, AuthSession, Membership, Recovery, User } from "../src/db.js";
 import { runImport } from "../src/imports.js";
 import { runRecognition } from "../src/recognition.js";
-import { createRecognizer } from "../src/recognizer.js";
+import { compareRecognition, createRecognizer } from "@open-accounting/intelligence";
 import { testDatabase } from "./fixture.js";
 
 const browserPath = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
@@ -63,6 +63,7 @@ flow(
     const app = createApp({
       db,
       origin,
+      vatLookup: async (dic) => ({ dic, type: "not-found", generatedOn: "2026-01-01", accounts: [] }),
       send: async (_, title, body) => {
         messages.push(title + " " + body);
       },
@@ -390,36 +391,6 @@ flow(
       await inView("zapati");
       await page.locator('#zapati button[aria-controls="uvod"]').filter({ hasText: "Zpět nahoru" }).click();
       await inView("uvod");
-      await action("laws");
-      await page.waitForURL(origin + "/laws");
-      const search = page.locator(".laws-register input[type=search]");
-      await wait(".act-heading");
-      assert.equal(await page.locator(".act-heading").count(), 19);
-      await page.setViewportSize({ width: 375, height: 812 });
-      assert.ok(
-        await page
-          .locator(".laws-register .MuiTableContainer-root")
-          .evaluate((el) => el.scrollWidth === el.clientWidth),
-      );
-      await page.setViewportSize({ width: 1370, height: 875 });
-      await search.fill("ucetni doklady");
-      await wait(".statute-heading");
-      assert.equal(await page.locator(".statute-heading").first().innerText(), "Účetní doklady");
-      assert.match(await page.locator(".laws-register tbody .provision").first().innerText(), /§ 11/);
-      await search.fill("calculateVat");
-      await wait(".laws-register tbody code");
-      assert.match(await page.locator(".laws-register tbody").innerText(), /calculateVat/);
-      assert.deepEqual(
-        await page.locator(".act-meta time").evaluateAll((nodes) => nodes.map((el) => el.getAttribute("datetime"))),
-        ["2004-04-23", "2004-05-01"],
-      );
-      assert.equal(await page.locator(".since").first().innerText(), "0.1.0");
-      await search.fill("");
-      await page.locator(".laws-register select").last().selectOption("planned");
-      await wait(".laws-register tbody .planned");
-      assert.equal(await page.locator(".laws-register tbody .partial").count(), 0);
-      assert.equal(await page.locator(".since").first().innerText(), "—");
-      await page.goBack();
       await action("sign-up");
       await page.waitForURL(origin + "/sign-up");
       await wait(".account-page");
@@ -671,12 +642,13 @@ flow(
           observer.observe(panel, { attributes: true, attributeFilter: ["data-collapsed"] });
           return capture;
         });
+      const drawerMaxWidth = 1280;
       const checkSidebar = async () => {
-        const desktop = page.viewportSize()!.width > 860;
+        const desktop = page.viewportSize()!.width > drawerMaxWidth;
         assert.equal(await sidebar.locator("[data-action=home]").count(), desktop ? 1 : 0);
         assert.equal(await sidebarToggle.count(), desktop ? 1 : 0);
         assert.match(await switcher.innerText(), /Martin Veselý.*2026.*CZK/s);
-        assert.doesNotMatch(await sidebar.innerText(), /Eva Nová|Odhlásit se/);
+        assert.doesNotMatch(await sidebar.innerText(), /Eva Nová|Odhlásit se|Nástroje|Kalkulačka DPH|Zabezpečení/i);
         assert.equal(await sidebar.locator(".user, [data-action=user-menu], [data-action=logout]").count(), 0);
         const nav = await sidebar.locator("nav").boundingBox();
         const button = await switcher.boundingBox();
@@ -702,7 +674,7 @@ flow(
         );
       };
       const checkHeaderText = async () => {
-        const mobile = page.viewportSize()!.width <= 860;
+        const mobile = page.viewportSize()!.width <= drawerMaxWidth;
         assert.match((await workspaceHeader.innerText()).trim(), mobile ? /^Open Accounting\s*EN$/ : /^EN$/);
         assert.equal((await home.innerText()).trim(), "Open Accounting");
         assert.equal(await home.getAttribute("href"), new URL(dashboard).pathname);
@@ -710,6 +682,12 @@ flow(
       const avatar = workspaceHeader.locator("[data-action=user-menu]");
       const profileButton = avatar.and(page.getByRole("button", { name: /Eva Nová/ }));
       const menu = page.getByRole("menu");
+      const security = menu.getByRole("menuitem", { name: "Zabezpečení", exact: true });
+      const openSecurity = async () => {
+        await avatar.click();
+        await security.click();
+        await page.waitForURL(origin + "/security");
+      };
       const logout = menu
         .getByRole("menuitem", { name: "Odhlásit se", exact: true })
         .and(page.locator("[data-action=logout]"));
@@ -728,7 +706,7 @@ flow(
         assert.ok(header && header.y === 0 && header.x + header.width === width);
         const brand = await home.boundingBox();
         assert.ok(brand && brand.x >= 0 && brand.x < width * 0.25);
-        if (width > 860) {
+        if (width > drawerMaxWidth) {
           const panel = await sidebar.boundingBox();
           assert.ok(panel && panel.x === 0 && panel.y === 0 && panel.height === height && panel.width === header.x);
           assert.ok(logo.x === 24 && Math.abs(logo.y + logo.height / 2 - header.height / 2) <= 1);
@@ -742,7 +720,9 @@ flow(
         await profileButton.press("Enter");
         await logout.waitFor();
         assert.equal(await avatar.getAttribute("aria-expanded"), "true");
-        assert.equal(await menu.getByRole("menuitem").count(), 1);
+        assert.equal(await menu.getByRole("menuitem").count(), 2);
+        assert.ok(await menu.getByRole("separator").isVisible());
+        assert.equal(await security.getAttribute("href"), "/security");
         if (process.env.OA_PREVIEW) {
           await page.waitForTimeout(250);
           await page.screenshot({ path: `.data/user-menu-${width}.png` });
@@ -924,7 +904,7 @@ flow(
         await inboxSearch.waitFor();
         assert.ok(await evidencePage.isHidden());
       };
-      type RecognitionState = "pending" | "done" | "manual" | "error";
+      type RecognitionState = "pending" | "done" | "partial" | "manual" | "error";
       const checkRecognitionIcon = async (container: Locator, state: RecognitionState, kind?: string) => {
         const icon = container.locator(`[data-recognition-icon="${state}"]`);
         await icon.waitFor({ timeout: 8000 });
@@ -981,6 +961,7 @@ flow(
       const evidenceAccount = evidenceForm.locator("[name=bankAccount]");
       const evidenceCurrency = evidenceForm.locator("[name=currency]");
       const createInvoice = evidencePage.getByRole("button", { name: "Založit fakturu", exact: true });
+      const linksHeading = evidencePage.getByRole("heading", { name: "Vazby", exact: true, level: 3 });
       const assignInvoice = evidencePage.getByRole("button", { name: "Přiřadit k faktuře", exact: true });
       const createOrder = evidencePage.getByRole("link", { name: "Založit objednávku", exact: true });
       const assignOrder = evidencePage.getByRole("button", { name: "Přiřadit k objednávce", exact: true });
@@ -1049,9 +1030,7 @@ flow(
       const discardDialog = page.getByRole("dialog", { name: "Zahodit neuložené změny?" });
       await chooseEvidenceKind("order");
       await checkEditingActions();
-      assert.ok(await assignOrder.isDisabled());
-      assert.ok(await createOrder.isDisabled());
-      assert.ok(await assignInvoice.isHidden());
+      assert.ok(await linksHeading.isHidden());
       await cancelEvidence.click();
       await discardDialog.getByRole("button", { name: "Zahodit změny", exact: true }).click();
       await discardDialog.waitFor({ state: "hidden" });
@@ -1071,11 +1050,7 @@ flow(
       await chooseEvidenceKind("order");
       assert.ok(await evidenceAccount.isHidden());
       assert.equal(await evidenceAccount.inputValue(), "123/0100");
-      await assignOrder.waitFor();
-      assert.ok(await createInvoice.isHidden());
-      assert.ok(await assignInvoice.isHidden());
-      assert.ok(await createOrder.isDisabled());
-      assert.ok(await assignOrder.isDisabled());
+      assert.ok(await linksHeading.isHidden());
       await evidenceAmount.clear();
       await saveEvidence.click();
       await checkRecognition("manual", "order");
@@ -1116,20 +1091,8 @@ flow(
       for (let i = 0; i < 3; i++) assert.equal(await runRecognition(db, offlineRecognizer, subject), true);
       await disposable.detail.click();
       await checkRecognition("error");
-      await removeEvidence.click();
       const sourceUrl = page.url();
       const removeDialog = page.getByRole("dialog", { name: "Odstranit podklad?" });
-      await removeDialog.getByRole("button", { name: "Odstranit", exact: true }).click();
-      await page.waitForURL(dashboard + "/inbox");
-      await removeDialog.waitFor({ state: "hidden" });
-      await evidencePage.waitFor({ state: "hidden" });
-      await disposable.row.waitFor({ state: "detached" });
-      await page.goto(sourceUrl);
-      const restoreEvidence = evidencePage.getByRole("button", { name: "Obnovit podklad" });
-      await restoreEvidence.waitFor();
-      assert.ok(await evidencePage.getByRole("button", { name: disposableFile }).isVisible());
-      await restoreEvidence.click();
-      await removeEvidence.waitFor();
       await returnToInbox();
       await disposable.detail.waitFor();
       await page.setViewportSize({ width: 375, height: 812 });
@@ -1167,15 +1130,20 @@ flow(
       await disposable.row.waitFor({ state: "detached" });
       assert.equal(page.url(), dashboard + "/inbox");
       assert.ok(await evidencePage.isHidden());
+      await page.goto(sourceUrl);
+      await evidencePage.locator('[data-event="review"]').filter({ hasText: "Podklad odstraněn" }).waitFor();
+      assert.equal(await evidencePage.getByRole("button", { name: disposableFile }).count(), 0);
+      await returnToInbox();
       const orderEntry = evidenceRow("objednavka.pdf").detail;
       await checkRowRecognition(orderEntry, "error");
       await orderEntry.click();
       await checkRecognition("error");
       assert.equal(await kindInput.inputValue(), "unknown");
       assert.equal(await evidenceKind.innerText(), "Typ neurčen");
+      assert.ok(await linksHeading.isHidden());
       await chooseEvidenceKind("other");
       assert.equal(await evidenceKind.innerText(), "Jiný přijatý doklad");
-      await evidencePage.getByText("Založit jiný přijatý doklad", { exact: true }).waitFor();
+      assert.ok(await linksHeading.isHidden());
       await chooseEvidenceKind("order");
       await evidenceNumber.fill("OBJ-26-01");
       await fill("date", "nečitelné");
@@ -1275,7 +1243,6 @@ flow(
       assert.equal(await lineDescription(0).inputValue(), "Ruční položka");
       assert.match(await evidenceHeading.innerText(), /OBJ-26-01/);
       const historyHeading = evidencePage.getByRole("heading", { name: "Historie", exact: true, level: 3 });
-      const linksHeading = evidencePage.getByRole("heading", { name: "Vazby", exact: true, level: 3 });
       const historyList = evidencePage.locator('ol[aria-label="Historie podkladu"]');
       const historyRows = historyList.locator(":scope > li");
       await historyHeading.waitFor();
@@ -1308,31 +1275,28 @@ flow(
       await checkRecognition("pending");
       assert.ok(await evidenceNumber.isDisabled());
       assert.ok(await evidenceKind.isDisabled());
+      assert.equal(await historyList.locator('[data-event="recognition"]').count(), 0);
       const recognizedOrder = await runRecognition(
         db,
-        async (_, progress) => {
-          const kind = "order-confirmation";
-          await progress?.classified({ kind });
-          return {
-            status: "recognized",
-            method: "ai",
-            data: {
-              kind,
-              number: "AB-0041",
-              sellerName: "Papier GmbH",
-              seller: "DE123456789",
-              buyer: "CZ11111111",
-              customerCode: "P-100",
-              amount: "410.00",
-              currency: "EUR",
-              lines: Array.from({ length: 41 }, (_, i) => ({
-                description: "Obálka " + (i + 1),
-                quantity: "2",
-                unitNet: "5.00",
-                amount: "10.00",
-              })),
-            },
+        async () => {
+          const kind = "order-confirmation" as const;
+          const data = {
+            kind,
+            number: "AB-0041",
+            sellerName: "Papier GmbH",
+            seller: "DE123456789",
+            buyer: "CZ11111111",
+            customerCode: "P-100",
+            amount: "410.00",
+            currency: "EUR",
+            lines: Array.from({ length: 41 }, (_, i) => ({
+              description: "Obálka " + (i + 1),
+              quantity: "2",
+              unitNet: "5.00",
+              amount: "10.00",
+            })),
           };
+          return compareRecognition(data, data);
         },
         subject,
       );
@@ -1555,6 +1519,96 @@ flow(
       await page.setViewportSize(viewport);
       await returnToInbox();
       await checkRowRecognition(evidenceRow("potvrzeni.pdf").detail, "manual", "order-confirmation");
+      await dropZone.drop({
+        files: { name: "kontrola.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%review\n%%EOF") },
+      });
+      await evidenceRow("kontrola.pdf").detail.click();
+      await checkRecognition("pending");
+      const common = { kind: "invoice" as const, number: "FV-365", currency: "CZK" };
+      await runRecognition(db, async () => compareRecognition(
+        {
+          ...common, amount: "120.00", customerCode: "P-101",
+          lines: [{ description: "Navíc" }, { description: "Sešit", quantity: "2", unitNet: "60" }],
+        },
+        { ...common, amount: "180.00", lines: [{ description: "Sešit", quantity: "3" }] },
+      ), subject);
+      await checkRecognition("partial", "invoice");
+      assert.ok(await linksHeading.isHidden());
+      const warning = (name: string) => evidenceForm.locator(`[data-uncertainty="${name}"]`);
+      const reviewDialog = page.getByRole("dialog");
+      const reviewValue = reviewDialog.getByRole("textbox", { name: "Výsledná hodnota" });
+      const applyReading = reviewDialog.getByRole("button", { name: "Použít", exact: true });
+      const confirmBlank = async (name: string) => {
+        await warning(name).click();
+        if (name !== "kind") await reviewDialog.getByRole("radio", { name: /Prázdné/ }).check();
+        await applyReading.click();
+        await warning(name).waitFor({ state: "detached" });
+      };
+      assert.equal(await evidenceNumber.inputValue(), common.number);
+      assert.equal(await evidenceAmount.inputValue(), "");
+      assert.equal(await evidenceForm.locator("[data-uncertainty]").count(), 5);
+      await preview("inbox-review");
+      assert.equal(await evidenceAmount.isEditable(), false);
+      await evidenceAmount.click();
+      await reviewDialog.getByRole("radio", { name: /180\.00/ }).check();
+      assert.equal(await reviewValue.inputValue(), "180.00");
+      await applyReading.click();
+      await warning("amount").waitFor({ state: "detached" });
+      await evidenceAmount.clear();
+      await warning("amount").click();
+      await reviewDialog.getByRole("radio", { name: /180\.00/ }).check();
+      await applyReading.click();
+      await saveEvidence.click();
+      await extraPanel.check(true);
+      await confirmBlank("customerCode");
+      await saveEvidence.click();
+      await linePanel.check(true);
+      await warning("lines.0.description").waitFor();
+      await warning("lines.1.quantity").waitFor();
+      await confirmBlank("lines.1.unitNet");
+      await evidenceForm.getByRole("button", { name: "Odstranit položku 1", exact: true }).click();
+      assert.equal(await lineDescription(0).inputValue(), "Sešit");
+      await warning("lines.0.quantity").waitFor();
+      const quantity = evidenceForm.locator('[name="lines.0.quantity"]');
+      await quantity.click();
+      await reviewValue.fill("4");
+      await applyReading.click();
+      assert.equal(await evidenceForm.locator("[data-uncertainty]").count(), 0);
+      assert.ok(await linksHeading.isHidden());
+      const savedReview = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/evidence"));
+      await saveEvidence.click();
+      const { action: correctionData } = (await savedReview).postDataJSON();
+      assert.deepEqual(correctionData.changes, { amount: "180.00", customerCode: "" });
+      assert.deepEqual(correctionData.removedLines, [0]);
+      assert.deepEqual(correctionData.lineChanges, [{ index: 1, changes: { quantity: "4", unitNet: "" } }]);
+      await checkRecognition("manual", "invoice");
+      await linksHeading.waitFor();
+      await page.reload();
+      await checkRecognition("manual", "invoice");
+      assert.equal(await evidenceAmount.inputValue(), "180.00");
+      await linePanel.toggle(true);
+      assert.equal(await lineDescriptions.count(), 1);
+      assert.equal(await quantity.inputValue(), "4");
+      const recognitionEvent = historyList.locator('[data-event="recognition"]');
+      assert.match(await recognitionEvent.innerText(), /AI zpracování · Faktura/);
+      assert.equal(await recognitionEvent.locator("details").count(), 0);
+      await returnToInbox();
+      // Confirming an empty field is a real correction even when the displayed data stays unchanged.
+      await dropZone.drop({
+        files: { name: "typ.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%kind\n%%EOF") },
+      });
+      await evidenceRow("typ.pdf").detail.click();
+      await checkRecognition("pending");
+      await runRecognition(db, async () => compareRecognition({ kind: "invoice" }, { kind: "receipt" }), subject);
+      await checkRecognition("partial", "unknown");
+      await page.setViewportSize({ width: 375, height: 812 });
+      await confirmBlank("kind");
+      await checkEditingActions();
+      await saveEvidence.click();
+      await checkRecognition("manual", "unknown");
+      assert.ok(await linksHeading.isHidden());
+      await page.setViewportSize(viewport);
+      await returnToInbox();
       await page.locator("[data-page=orders]").click();
       await clickText("Nová objednávka");
       await fill("reference", "OBJ-26-01");
@@ -1607,7 +1661,7 @@ flow(
       await chooseEvidenceKind("delivery-note");
       await evidencePage.getByText(/Před změnou typu odpojte vazbu .*OBJ-26-01/).waitFor();
       assert.ok(await saveEvidence.isDisabled());
-      assert.ok(await evidencePage.getByRole("button", { name: "Přiřadit k dodání" }).isDisabled());
+      assert.ok(await linksHeading.isHidden());
       await chooseEvidenceKind("order");
       await checkIdleActions();
       await returnToInbox();
@@ -1695,7 +1749,7 @@ flow(
       const checkDocumentLayout = async () => {
         const viewport = page.viewportSize()!;
         // Wait for the responsive workspace drawer to replace the desktop sidebar.
-        await page.locator(viewport.width <= 860 ? '[aria-label="Menu"]' : "[data-page=documents]").waitFor();
+        await page.locator(viewport.width <= drawerMaxWidth ? '[aria-label="Menu"]' : "[data-page=documents]").waitFor();
         const tabs = await toolbar
           .getByRole("tab")
           .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().width));
@@ -1761,15 +1815,26 @@ flow(
       const activeSection = settingsNav.locator('a[aria-current="page"]');
       assert.equal(await activeSection.innerText(), "Číselné řady");
       const settingsBox = await settingsNav.boundingBox();
-      const formBox = await page.locator("form.panel").boundingBox();
-      assert.ok(settingsBox && formBox && settingsBox.x + settingsBox.width <= formBox.x);
+      const seriesBox = await page.getByRole("table", { name: "Číselné řady" }).boundingBox();
+      assert.ok(settingsBox && seriesBox && settingsBox.x + settingsBox.width <= seriesBox.x);
+      await collapse.click();
+      assert.equal(await settingsNav.getAttribute("data-collapsed"), "true");
+      await expand.click();
+      assert.equal(await settingsNav.getAttribute("data-collapsed"), "false");
+      await page.setViewportSize({ width: drawerMaxWidth + 1, height: 812 });
+      assert.ok(await settingsNav.isVisible() && await sidebar.isVisible());
       await settingsNav.getByText("Vztah k DPH").click();
       await page.waitForURL(dashboard + "/settings/vat");
-      await page.getByRole("heading", { name: "Nastavení DPH" }).waitFor();
+      await page.getByRole("heading", { name: "Vztah k DPH" }).waitFor();
       assert.equal(await activeSection.innerText(), "Vztah k DPH");
       await page.setViewportSize({ width: 375, height: 812 });
-      await action("settings-menu");
+      await workspaceHeader.getByRole("button", { name: "Menu", exact: true }).click();
       await settingsNav.waitFor();
+      assert.ok(await settingsNav.evaluate((nav) => {
+        const primary = document.getElementById("workspace-menu")!.getBoundingClientRect();
+        const secondary = nav.getBoundingClientRect();
+        return primary.right <= secondary.left && secondary.right <= window.innerWidth;
+      }));
       if (process.env.OA_PREVIEW) {
         await page.waitForTimeout(300);
         await page.screenshot({ path: ".data/settings-drawer.png" });
@@ -1778,49 +1843,64 @@ flow(
       await page.waitForURL(dashboard + "/settings/registration");
       await page.getByRole("heading", { name: "Údaje o zápisu" }).waitFor();
       await settingsNav.waitFor({ state: "hidden" });
-      assert.equal(await page.locator("[data-action=settings-menu]").innerText(), "Údaje o zápisu");
+      await sidebar.waitFor({ state: "hidden" });
       await page.setViewportSize({ width: 1370, height: 875 });
       await settingsNav.getByText("Číselné řady").click();
-      await fill("issuedAdvance.prefix", "2601");
-      assert.ok(await page.locator("[data-action=save-documents]").isDisabled());
-      await fill("issuedAdvance.prefix", "ZV26/");
-      await fill("issuedAdvance.first", "23");
-      await fill("invoice.prefix", "FV26-");
+      await page.locator("[data-next=issuedAdvance]").click();
+      await fill("template", "{YY}01{N:5}");
+      const templateField = page.locator("#series-form [name=template]");
+      assert.equal(await templateField.getAttribute("aria-invalid"), "false");
+      await action("save-documents");
+      await page.locator('#series-form [name=template][aria-invalid="true"]').waitFor();
+      await fill("template", "ZV{YY}/{N:5}");
+      await fill("first", "23");
+      await action("save-documents");
+      await page.locator("#series-form").waitFor({ state: "detached" });
       assert.match(await page.locator("[data-next=issuedAdvance]").innerText(), /ZV26\/00023/);
+      await page.locator("[data-next=invoice]").click();
+      await fill("template", "FV{YY}-{N:5}");
       await preview("number-series");
       await action("save-documents");
-      await wait("[data-action=save-documents]:disabled:not([aria-busy=true])");
+      await page.locator("#series-form").waitFor({ state: "detached" });
       assert.equal(await page.locator("[data-page=settings]").innerText(), "Nastavení");
       await action("appearance");
       await page.waitForURL(dashboard + "/settings/documents/appearance");
+      const builtinFrame = page.frameLocator("iframe[data-layout]");
+      const article = builtinFrame.locator("article");
       await wait("[data-layout=classic]");
-      assert.equal(await activeSection.innerText(), "Vzhled");
+      await article.waitFor();
+      assert.equal(await activeSection.innerText(), "Šablony dokumentů");
       const source = page.locator("select[name=previewSource]");
       await source.selectOption("exempt");
-      assert.doesNotMatch(await page.locator("[data-layout]").innerText(), /DPH 21/);
+      await builtinFrame.getByText("Datum plnění", { exact: true }).waitFor();
+      assert.doesNotMatch(await article.innerText(), /DPH 21/);
       await source.selectOption("many");
-      assert.equal(await page.locator("[data-layout] tbody tr").count(), 12);
+      const previewRows = builtinFrame.locator("tbody tr");
+      await previewRows.nth(11).waitFor();
+      assert.equal(await previewRows.count(), 12);
       await source.selectOption("long");
-      await wait("[data-layout] :text('Ateliér městské architektury')");
+      await builtinFrame.getByText("Ateliér městské architektury").waitFor();
       await source.selectOption("standard");
+      await builtinFrame.getByText("Modrá dílna s.r.o.").waitFor();
       await page.locator("[data-theme=modern]").click();
       await wait("[data-layout=modern]");
+      await article.waitFor();
       await preview("appearance");
       await action("edit-sample");
       await fill("buyer", "Upravený odběratel");
       await fill("items.0.price", "1000");
       await page.locator("select[name=rate]").selectOption("12");
-      await wait("[data-layout] footer:has-text('4 480,00')");
+      await builtinFrame.locator("footer:has-text('4 480,00')").waitFor();
       await preview("sample-editor");
       await page.locator("[data-theme=classic]").click();
-      await wait("[data-layout=classic]:has-text('Upravený odběratel')");
+      await page.frameLocator("iframe[data-layout=classic]").getByText("Upravený odběratel").waitFor();
       await page.locator("[data-theme=modern]").click();
       await action("edit-sample");
       await action("save-theme");
       await wait("[data-action=save-theme]:disabled:not([aria-busy=true])");
       await page.reload();
       await wait("[data-layout=modern]");
-      assert.doesNotMatch(await page.locator("[data-layout]").innerText(), /Upravený odběratel/);
+      assert.doesNotMatch(await article.innerText(), /Upravený odběratel/);
       await page.locator("[data-page=overview]").click();
       await page.goto(origin + "/");
       await page.waitForURL(dashboard);
@@ -1856,11 +1936,9 @@ flow(
       await page.waitForURL(invoice);
       await action("preview");
       await wait("[data-layout=modern]");
+      await builtinFrame.getByText("Buyer", { exact: true }).waitFor();
       await preview("invoice-layout");
-      const contents = await page.locator("[data-layout]").textContent();
-      await page.getByRole("button", { name: "Klasický", exact: true }).click();
-      await wait("[data-layout=classic]");
-      assert.equal(await page.locator("[data-layout]").textContent(), contents);
+      assert.match(await article.innerText(), /26\/01/);
       await page.getByRole("button", { name: "Zavřít náhled" }).click();
       await hide();
       const table = await page.locator(".register table").elementHandle();
@@ -1990,43 +2068,41 @@ flow(
       await page.locator("[data-page=settings]").click();
       await action("appearance");
       await wait("[data-layout=modern]");
-      const zip = await page.request.get(origin + "/api/templates/example.zip");
-      assert.ok(zip.ok());
+      const downloadingTheme = page.waitForEvent("download");
+      await page.locator("a.download").click();
+      const zip = await downloadingTheme;
       await page
         .locator('input[accept*="zip"]')
-        .setInputFiles({ name: "vzor.zip", mimeType: "application/zip", buffer: await zip.body() });
-      await wait('button[title="vzor.zip"]');
+        .setInputFiles({ name: "vzor.zip", mimeType: "application/zip", buffer: await streamBuffer(await zip.createReadStream()) });
+      await wait('a[download="vzor.zip"]');
       const sampleFrame = page.frameLocator('iframe[title="Vlastní šablona"]');
-      await sampleFrame.locator('footer:has-text("13915,00")').waitFor();
+      await sampleFrame.locator('footer:has-text("13 915,00")').waitFor();
       await preview("template-settings");
       await source.selectOption("exempt");
-      await sampleFrame.getByText("Bez DPH").waitFor();
+      await sampleFrame.getByText("Datum plnění", { exact: true }).waitFor();
       await action("edit-sample");
       await fill("buyer", "Vlastní odběratel");
       await sampleFrame.getByText("Vlastní odběratel").waitFor();
       await action("edit-sample");
+      await action("save-theme");
+      await wait("[data-action=save-theme]:disabled:not([aria-busy=true])");
       await source.selectOption("invoice/26/01");
       await sampleFrame.locator('footer:has-text("121,00")').waitFor();
       await source.selectOption("edited");
       await sampleFrame.getByText("Vlastní odběratel").waitFor();
-      await action("save-theme");
-      await wait("[data-action=save-theme]:disabled:not([aria-busy=true])");
       await page.goto(invoice);
       await action("preview");
       const frame = page.frameLocator('iframe[title="Vlastní šablona"]');
       await frame.locator("footer").waitFor();
       assert.match(await frame.locator("footer").innerText(), /121,00/);
-      assert.equal(await frame.locator("footer").evaluate((node) => getComputedStyle(node).fontWeight), "700");
+      assert.equal(await frame.locator("footer").evaluate((node) => getComputedStyle(node).backgroundColor), "rgb(56, 52, 117)");
       await preview("zip-preview");
       const downloading = page.waitForEvent("download");
-      await action("download-html");
+      await page.getByRole("button", { name: "Stáhnout PDF" }).click();
       const downloaded = await downloading;
-      assert.match(downloaded.suggestedFilename(), /\.html$/);
-      const exported = await streamText(await downloaded.createReadStream());
-      assert.match(exported, /default-src 'none'/);
-      assert.match(exported, /121,00 Kč/);
-      assert.match(exported, /26\/01/);
-      assert.doesNotMatch(exported, /<script\b/i);
+      assert.match(downloaded.suggestedFilename(), /\.pdf$/);
+      const exported = await streamBuffer(await downloaded.createReadStream());
+      assert.equal(exported.toString("ascii", 0, 5), "%PDF-");
       await page.getByRole("button", { name: "Zavřít náhled" }).click();
       await hide();
       await page.locator("[data-page=overview]").click();
@@ -2050,15 +2126,8 @@ flow(
       assert.match(await page.locator(".subject-summary").innerText(), /Daňová evidence.*Skutečné výdaje/);
       assert.equal(await page.locator(".recent-row").count(), 2);
       assert.equal(await page.locator("[data-action=declare]").count(), 0);
-      assert.equal(await page.locator("[data-page=journal]").innerText(), "Interní deník");
+      assert.equal(await page.locator("[data-page=journal], [data-page=bank]").count(), 0);
       await preview("populated");
-      await page.locator("[data-page=bank]").click();
-      await wait("table");
-      assert.match(await page.locator("thead").innerText(), /Příjem bez DPH/i);
-      assert.deepEqual((await page.locator("tbody tr").first().locator("td").allTextContents()).slice(-2), [
-        "21,00",
-        "0,00",
-      ]);
       await page.goto(supplyUrl);
       await clickText("Vystavit fakturu");
       await wait("[data-document-editor]");
@@ -2631,26 +2700,21 @@ flow(
       await action("vat-settings");
       await wait("[data-action=vat-change]");
       assert.ok(page.url().endsWith("/settings/vat"));
+      await page.getByRole("row", { name: "Upravit počáteční stav DPH" }).click();
       assert.equal(await page.locator("[name=vatStatus]").inputValue(), "non-payer");
-      assert.ok(
-        await page
-          .locator("[data-action=vat-change]")
-          .evaluate(
-            (button) => button.getBoundingClientRect().width === button.parentElement!.getBoundingClientRect().width,
-          ),
-      );
-      await action("vat-change");
-      await fill("vatFrom", "2026-01-01");
-      await page.locator("[name=vatChange]").selectOption("non-payer");
-      await submit();
-      await wait("[name=vatFrom][aria-invalid=true]");
-      await fill("vatFrom", "2026-03-01");
-      await page.locator("[name=vatChange]").selectOption("identified-person");
-      await submit();
-      await page.getByText(missingDic).waitFor();
-      await page.getByLabel("Odebrat změnu DPH").click();
       assert.equal(await page.locator("[name=vatFrom]").count(), 0);
       await page.getByText("Zrušit", { exact: true }).click();
+      await action("vat-change");
+      await page.locator("[name=vatChange]").selectOption("identified-person");
+      await page.locator('button[form="vat-form"]').click();
+      await wait("[name=vatFrom][aria-invalid=true]");
+      await fill("vatFrom", "2026-01-01");
+      await page.locator('button[form="vat-form"]').click();
+      await page.getByText(missingDic).waitFor();
+      await page.getByText("Zrušit", { exact: true }).click();
+      await page.locator("#vat-form").waitFor({ state: "detached" });
+      assert.equal(await page.getByRole("table", { name: "Vztah k DPH" }).locator("tbody tr").count(), 1);
+      await page.goBack();
       await wait(".dashboard");
       await action("issue");
       await wait("[name=unitNet]");
@@ -2678,7 +2742,7 @@ flow(
       await action("company");
       await page.getByRole("link", { name: "Zrušit" }).click();
       await page.waitForURL(companyDashboard);
-      await action("security");
+      await openSecurity();
       await action("close");
       await page.waitForURL(companyDashboard);
       await signOut();
@@ -2702,7 +2766,7 @@ flow(
       await page.locator(".recent-row").first().click();
       await wait(".invoice-row");
       await action("home");
-      await action("security");
+      await openSecurity();
       await action("backup");
       await wait("[data-action=enroll]");
       await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
@@ -2711,12 +2775,12 @@ flow(
       await action("enroll-local");
       await hide();
       assert.equal(passkeyRequests.at(-1), "/api/auth/enroll");
-      await action("security");
+      await openSecurity();
       await wait(".option");
       assert.equal(await page.locator(".option").count(), 2);
       await page.locator(".option button").first().click();
       await hide();
-      await action("security");
+      await openSecurity();
       await wait(".option");
       assert.equal(await page.locator(".option").count(), 1);
       await action("codes");
@@ -2735,7 +2799,7 @@ flow(
       await action("sign-in");
       await action("sign-in-passkey");
       await hide();
-      await action("security");
+      await openSecurity();
       await action("cancel-recovery");
       await hide();
       await signOut();
@@ -2820,13 +2884,15 @@ flow(
       await fill("vatFrom", "2026-03-01");
       await page.locator("[name=vatChange]").selectOption("payer");
       await preview("dated-vat");
-      await submit();
-      await wait(".dashboard");
-      await action("vat-settings");
+      await page.locator('button[form="vat-form"]').click();
+      await page.locator("#vat-form").waitFor({ state: "detached" });
       await page.reload();
+      await page.getByRole("row", { name: "Upravit stav od 01.03.2026" }).click();
       assert.equal(await page.locator("[name=vatFrom]").inputValue(), "2026-03-01");
       assert.equal(await page.locator("[name=vatChange]").inputValue(), "payer");
       await page.getByText("Zrušit", { exact: true }).click();
+      await page.goBack();
+      await wait(".dashboard");
       await action("issue");
       await wait("[name=type]");
       await page.locator("select[name=type]").selectOption("trade");

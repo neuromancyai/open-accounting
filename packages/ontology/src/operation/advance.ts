@@ -1,4 +1,4 @@
-import { sameParty } from "./document.js";
+import { documentNumberTaken, sameParty } from "./document.js";
 import { parseContract, requireFact } from "../diagnostics.js";
 import type { Book } from "../entity/book.js";
 import { AdvanceRequest, type Advance } from "../entity/advance.js";
@@ -24,7 +24,7 @@ export const recordAdvance = {
     if (data.direction === "issued") documentRegistration.run(company.registry, company.kind);
     const rows = book.advances ?? [];
     const id = data.direction + "Advance/" + data.number;
-    requireFact(!rows.some((r) => r.id === id), "duplicate-advance", "number");
+    requireFact(!documentNumberTaken(book, data.direction, "advance", data), "duplicate-advance", "number");
     if (data.direction === "received") {
       const { party, document } = data;
       requireFact(

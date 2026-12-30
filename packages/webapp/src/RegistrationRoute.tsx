@@ -1,8 +1,12 @@
 import { Alert, Button } from "@mui/material";
+import { styled } from "@mui/material/styles";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useForm } from "react-hook-form";
 import { Link, Navigate, useLocation, useOutletContext } from "react-router";
 import { Registration, law } from "@open-accounting/ontology";
+import { InvoiceFacts, InvoicePanel } from "./Agendas.styles.js";
+import { Content, PageHeading, PageTitle } from "./layout.js";
+import { border } from "./theme.js";
 import { LoaderButton } from "./LoaderButton.js";
 import { ValidationField } from "./ValidationField.js";
 import type { Context } from "./Workspace.js";
@@ -11,7 +15,54 @@ import { agendaPath } from "./paths.js";
 import { api, useAppDispatch } from "./state.js";
 import { SettingsContent, SetupPanel, SetupForm, FormActions } from "./Setup.styles.js";
 
+const RegistrationFacts = styled(InvoiceFacts)({
+  display: "block",
+  padding: 0,
+  "& > div": { padding: 16 },
+  "& > div + div": { borderLeft: 0, borderTop: border },
+  "& b": { minWidth: 0 },
+});
+
 export function RegistrationRoute() {
+  const { workspace: { book: { company } } } = useOutletContext<Context>();
+  const { name, kind, seat, ico, dic, registry } = company;
+  return (
+    <Content style={{ overflowY: "auto" }}>
+      <PageHeading><PageTitle>Údaje o zápisu</PageTitle></PageHeading>
+      <InvoicePanel variant="outlined">
+        <RegistrationFacts>
+          <div className="party">
+            <span>{kind === "osvc" ? "OSVČ" : "Firma"}</span>
+            <strong>{name}</strong>
+            <div>{seat}</div>
+            <div>IČO {ico}</div>
+            {dic && <div>DIČ {dic}</div>}
+          </div>
+          <div>
+            {typeof registry === "object" ? (
+              <>
+                <div><span>Evidence</span><b>{registry.type === "commercial" ? "Obchodní rejstřík"
+                  : registry.type === "trade" ? "Živnostenský rejstřík" : "Jiná evidence"}</b></div>
+                {registry.type === "commercial" && (
+                  <>
+                    <div><span>Rejstříkový soud</span><b>{registry.court}</b></div>
+                    <div><span>Oddíl</span><b>{registry.section}</b></div>
+                    <div><span>Vložka</span><b>{registry.entry}</b></div>
+                  </>
+                )}
+                {registry.type === "other" && <div><span>Údaj o zápisu</span><b>{registry.description}</b></div>}
+              </>
+            ) : (
+              <div><span>Údaj o zápisu</span><b>{registry || "Neuvedeno"}</b></div>
+            )}
+          </div>
+        </RegistrationFacts>
+      </InvoicePanel>
+    </Content>
+  );
+}
+
+export function CompleteRegistration() {
   const {
     workspace: { book, role },
     scope,
@@ -24,21 +75,18 @@ export function RegistrationRoute() {
   const search = fromIssue && typeof state.search === "string" ? state.search : "";
   const evidence = new URLSearchParams(search).get("evidence");
   const dispatch = useAppDispatch();
-  const [update, { isLoading, error, isSuccess }] = api.useUpdateRegistrationMutation();
+  const [update, { isLoading, error }] = api.useUpdateRegistrationMutation();
   const { control, handleSubmit, watch } = useForm<Registration>({
     resolver: zodResolver(Registration),
     mode: "onTouched",
-    defaultValues:
-      typeof registry === "object"
-        ? registry
-        : kind === "osvc"
-          ? { type: "other", description: registry ?? "" }
-          : { type: "commercial", court: "", section: "", entry: "" },
+    defaultValues: kind === "osvc"
+      ? { type: "other", description: "" }
+      : { type: "commercial", court: "", section: "", entry: "" },
   });
   const type = watch("type");
   if (role !== "owner") return <Navigate to={root} replace />;
-  if (isSuccess && registry)
-    return <Navigate to={fromIssue ? { pathname: agendaPath(root, register) + "/new", search } : root} replace />;
+  if (registry)
+    return <Navigate to={fromIssue ? { pathname: agendaPath(root, register) + "/new", search } : root + "/settings/registration"} replace />;
   async function save(record: Registration) {
     const { data } = await update({ scope, data: record });
     if (!data) return;
@@ -49,7 +97,7 @@ export function RegistrationRoute() {
       <SetupPanel className="setup-panel setup-wrap" variant="outlined">
         <SetupForm className="setup-form" noValidate onSubmit={handleSubmit(save)}>
           <div>
-            <h1>Údaje o zápisu</h1>
+            <h1>Doplnit zápis</h1>
             <p>
               {name} ·{" "}
               <a href={law.business.section} target="_blank" rel="noopener">
@@ -57,10 +105,7 @@ export function RegistrationRoute() {
               </a>
             </p>
           </div>
-          {!registry && (
-            <Alert severity="info">ARES nevrátil údaje o zápisu. Doplňte je před vystavením první faktury.</Alert>
-          )}
-          {kind !== "osvc" && typeof registry === "string" && <p>Dosavadní údaj o zápisu · {registry}</p>}
+          <Alert severity="info">ARES nevrátil údaje o zápisu. Doplňte je před vystavením první faktury.</Alert>
           {kind === "osvc" && (
             <Controller
               name="type"

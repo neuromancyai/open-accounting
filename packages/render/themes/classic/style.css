@@ -1,0 +1,52 @@
+:root {
+  --ink: #20293d;
+  --muted: #59667d;
+  --rule: #dfe3ed;
+  --violet: #5549d6;
+  --qr-ink: var(--ink);
+}
+.heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px .32em;
+  font-size: clamp(23px, 4.8vw, 40px);
+  line-height: 1.15;
+  padding-bottom: 16px;
+  border-bottom: 2px solid var(--violet);
+}
+h1 { font-size: inherit; letter-spacing: -.045em; font-weight: 720 }
+.identity { display: contents }
+.number { color: var(--violet); font-weight: 550; letter-spacing: -.035em }
+.kind, .draft { flex-basis: 100%; letter-spacing: .11em }
+.kind { color: var(--muted); font-weight: 600; font-size: 11px }
+.draft { color: var(--violet); margin: 0 }
+.caption { color: var(--violet); letter-spacing: .12em }
+.parties strong { font-size: 19px; line-height: 1.3; letter-spacing: -.025em; font-weight: 650 }
+.ids { display: grid; gap: 2px }
+.ids span { display: grid; grid-template-columns: 42px 1fr }
+.ids b { margin: 0 }
+.terms { border-block: 1px solid var(--rule); padding: 19px 0 }
+.due b { color: var(--violet); font-weight: 700 }
+th { padding-block: 10px; border-color: #b7bfd1 }
+#payment { width: 132px; margin: -10px 0 0 -11px }
+#payment small { color: var(--muted); letter-spacing: .12em }
+footer { border-top: 2px solid var(--violet); padding-top: 12px }
+footer span { font-size: 15px; font-weight: 600 }
+footer strong { font-size: clamp(24px, 4vw, 33px); letter-spacing: -.035em; font-weight: 700 }
+footer i { font-size: .75em; letter-spacing: -.015em }
+.imprint { border-top: 1px solid var(--rule); padding-top: 12px }
+@media screen {
+  header { padding-top: 36px }
+}
+@media screen and (max-width: 680px) {
+  .parties strong { font-size: 17px }
+}
+@media screen and (max-width: 520px) {
+  header { padding-top: 22px }
+  .heading { font-size: clamp(18px, 6vw, 26px); padding-bottom: 12px }
+  .kind { font-size: 9px }
+  #payment { margin: 0 }
+}

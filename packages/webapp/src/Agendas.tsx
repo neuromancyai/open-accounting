@@ -1,9 +1,8 @@
-import { InvoicePreview, type InvoiceLayout } from "./InvoicePreview.js";
+import { InvoicePreview } from "./InvoicePreview.js";
 
-import { memo, useMemo, useState, useEffect, useRef, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import {
   Button,
-  ButtonBase,
   Tab,
   Tabs,
   TableBody,
@@ -11,28 +10,34 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
 } from "@mui/material";
 import ReceiptIcon from "@mui/icons-material/DescriptionOutlined";
 import WalletIcon from "@mui/icons-material/AccountBalanceWalletOutlined";
 
 import {
+  czk,
   documentRegistration,
-  incomeRecords,
-  journal,
-  needsDeclaration,
-  type Book,
+  invoiceTaxBreakdown,
+  minor,
+  purchaseNet,
+  type Invoice,
+  type InvoiceTaxPart,
   type PaymentStatus,
+  type PurchaseLine,
   type Receivable,
+  type ReceivedInvoice,
 } from "@open-accounting/ontology";
 import { date, money, pairs, statuses } from "./display.js";
 import { Link as RouterLink } from "react-router";
 
-import { documentPath, type Page } from "./paths.js";
-import { StatusChip, Tools } from "./layout.js";
-import { AgendaTable, InvoicePanel, DetailHeading, TabContent, InvoiceFacts, RegisterPanel } from "./Agendas.styles.js";
+import { Files } from "./DocumentFiles.js";
+import { paymentMethods } from "./documentForm.js";
+import { InvoiceContext } from "./InvoiceContext.js";
+import { documentPath } from "./paths.js";
+import { StatusChip } from "./layout.js";
+import { AgendaTable, InvoicePanel, DetailHeading, TabContent, InvoiceFacts } from "./Agendas.styles.js";
 
-const tabs = ["Doklad", "Položky faktury", "Zaúčtování", "Likvidace"];
+const tabs = ["Faktura", "Položky faktury", "Zaúčtování", "Úhrady"];
 const Badge = memo(function Badge({ status }: { status: PaymentStatus }) {
   return <StatusChip className={status} label={statuses[status]} size="small" />;
 });
@@ -62,41 +67,189 @@ export function DataTable({ labels, children, count }: { labels: ReactNode[]; ch
     </TableContainer>
   );
 }
-function Link({ root, id, label, bank = false }: { root: string; id: string; label: string; bank?: boolean }) {
+
+type OrdinaryInvoice = Invoice | ReceivedInvoice;
+
+function fact(name: string, value: string) {
   return (
-    <ButtonBase
-      className="number"
-      data-bank={bank ? id : undefined}
-      data-open={!bank ? id : undefined}
-      component={RouterLink}
-      to={documentPath(root, bank ? "bank" : "invoice", id)}
+    <div>
+      <span>{name}</span>
+      <b>{value}</b>
+    </div>
+  );
+}
+
+function InvoiceSummary({ invoice, children }: { invoice: OrdinaryInvoice; children?: ReactNode }) {
+  const received = "supplier" in invoice;
+  const party = received ? invoice.supplier : invoice.buyer;
+  const company = received ? invoice.recipient : invoice.issuer;
+  const total = received ? invoice.tax.gross : invoice.claim.original;
+  return (
+    <>
+      <InvoiceFacts className="facts">
+        <div className="party">
+          <span>{received ? "Dodavatel" : "Odběratel"}</span>
+          <strong>{party.name}</strong>
+          <div>{party.seat}</div>
+          {party.ico && <div>IČO {party.ico}</div>}
+          {party.dic && <div>DIČ {party.dic}</div>}
+          {received && (
+            <div>
+              Doklad dodavatele <b>{invoice.document}</b>
+            </div>
+          )}
+        </div>
+        <div>
+          {fact("Vystaveno", date(invoice.issuedOn))}
+          {received && fact("Přijato", date(invoice.receivedOn))}
+          {fact(invoice.rate === null ? "Datum plnění" : "DUZP", date(invoice.suppliedOn))}
+          {fact("Účetní případ", date(invoice.accountingDate ?? invoice.suppliedOn))}
+          {fact("Splatnost", date(invoice.dueOn))}
+        </div>
+        <div>
+          {invoice.rate === null ? (
+            fact("Fakturace", "Bez DPH")
+          ) : (
+            invoiceTaxBreakdown(invoice).map((tax) => (
+              <div className="tax-group" key={tax.rate}>
+                {fact(invoice.rate === "mixed" ? "Základ " + tax.rate + " %" : "Základ daně", money(tax.net) + " Kč")}
+                {fact("DPH " + tax.rate + " %", money(tax.vat) + " Kč")}
+              </div>
+            ))
+          )}
+          {invoice.tax.gross !== total && fact("Před zaokrouhlením", money(invoice.tax.gross) + " Kč")}
+          {fact("Celkem", money(total) + " Kč")}
+        </div>
+        <div className="payment">
+          {invoice.paymentMethod && fact("Úhrada", paymentMethods[invoice.paymentMethod])}
+          {invoice.variableSymbol && fact("VS", invoice.variableSymbol)}
+          {invoice.bankAccount && fact("Účet", invoice.bankAccount)}
+          {children}
+          {!children && !invoice.paymentMethod && !invoice.variableSymbol && !invoice.bankAccount && (
+            <span>Bez platebních údajů</span>
+          )}
+        </div>
+      </InvoiceFacts>
+      <div className="issuer-registration">
+        {received ? "Odběratel" : "Dodavatel"} · <strong>{company.name}</strong> · {company.seat} · IČO {company.ico}
+        {company.dic && " · DIČ " + company.dic}
+        {!received && company.registry && <div>{documentRegistration.run(company.registry)}</div>}
+      </div>
+      {invoice.note && (
+        <div className="internal-note">
+          <b>Interní poznámka</b> · {invoice.note}
+        </div>
+      )}
+    </>
+  );
+}
+
+function InvoiceLines({ invoice }: { invoice: OrdinaryInvoice }) {
+  const issued = "items" in invoice;
+  // The supplier's VAT is calculated per rate. Only issued lines have an individual tax amount.
+  const lines: (PurchaseLine & { tax?: InvoiceTaxPart })[] = issued ? invoice.items : (invoice.lines ?? []);
+  const taxable = invoice.rate !== null;
+  if (!lines.length) return null;
+  return (
+    <DataTable
+      labels={[
+        "Položka",
+        "Množství",
+        "Jedn. cena",
+        ...(taxable ? ["Základ", "DPH %"] : []),
+        ...(taxable && issued ? ["DPH"] : []),
+        ...(issued || !taxable ? ["Celkem v Kč"] : []),
+      ]}
+      count={lines.length}
     >
-      {label}
-    </ButtonBase>
+      {lines.map((item, index) => {
+        const { tax } = item;
+        const net = tax?.net ?? purchaseNet([item]);
+        const rate = tax?.rate ?? item.rate ?? invoice.rate;
+        return (
+          <TableRow key={index}>
+            <TableCell className="description">
+              {item.description}
+              {item.productCode && <small>{item.productCode}</small>}
+            </TableCell>
+            <TableCell>
+              {item.quantity} {item.unit}
+            </TableCell>
+            <TableCell>{money(czk(minor(item.unitNet)))}</TableCell>
+            {taxable && (
+              <>
+                <TableCell>{money(net)}</TableCell>
+                <TableCell>{rate} %</TableCell>
+                {tax && <TableCell>{money(tax.vat)}</TableCell>}
+              </>
+            )}
+            {(issued || !taxable) && <TableCell>{money(tax?.gross ?? net)}</TableCell>}
+          </TableRow>
+        );
+      })}
+    </DataTable>
+  );
+}
+
+export function ReceivedDetail({ invoice, root, write }: { invoice: ReceivedInvoice; root: string; write: boolean }) {
+  const [tab, select] = useState(0);
+  return (
+    <InvoicePanel variant="outlined">
+      <DetailHeading>
+        <div className="record">
+          <ReceiptIcon color="success" fontSize="small" />
+          {invoice.number}
+          {write && typeof invoice.rate === "number" && (
+            <Button
+              size="small"
+              component={RouterLink}
+              state={{ overlay: true }}
+              to={root + "/invoices/received/new?type=correction&original=" + encodeURIComponent(invoice.id)}
+            >
+              Opravit
+            </Button>
+          )}
+        </div>
+        <Tabs value={tab} onChange={(_, next) => select(next)} aria-label="Detail faktury">
+          <Tab label={tabs[0]} />
+          {!!invoice.lines?.length && <Tab label={tabs[1]} />}
+        </Tabs>
+      </DetailHeading>
+      <TabContent role="tabpanel">
+        {tab === 0 ? (
+          <>
+            <InvoiceSummary invoice={invoice} />
+            {!invoice.lines?.length && <div className="issuer-registration">{invoice.description}</div>}
+          </>
+        ) : (
+          <InvoiceLines invoice={invoice} />
+        )}
+      </TabContent>
+      {tab === 0 && (
+        <>
+          <div className="files">
+            <Files source={invoice.id} />
+          </div>
+          <InvoiceContext invoice={invoice} />
+        </>
+      )}
+    </InvoicePanel>
   );
 }
 
 export const Detail = memo(function Detail({
   root,
   row,
-  layout,
   write,
   tab,
 }: {
   root: string;
   row: Receivable;
-  layout: InvoiceLayout;
   write: boolean;
   tab: number;
 }) {
   const { invoice: i, remaining, receipts, status } = row;
 
-  const label = (name: string, value: string) => (
-    <div>
-      <span>{name}</span>
-      <b>{value}</b>
-    </div>
-  );
   const entries = tab === 2 ? pairs(i) : [];
   return (
     <InvoicePanel variant="outlined">
@@ -105,11 +258,8 @@ export const Detail = memo(function Detail({
           <ReceiptIcon color="primary" fontSize="small" />
           {i.number}
           <Badge status={status} />
-          <InvoicePreview invoice={i} layout={layout} />
-          <Button size="small" component={RouterLink} to={root + "/inbox?record=" + encodeURIComponent(i.id)}>
-            Podklady
-          </Button>
-          {write && i.rate !== null && (
+          <InvoicePreview invoice={i} remaining={remaining} />
+          {write && typeof i.rate === "number" && (
             <Button
               size="small"
               component={RouterLink}
@@ -134,33 +284,7 @@ export const Detail = memo(function Detail({
       </DetailHeading>
       <TabContent role="tabpanel">
         {tab === 0 && (
-          <InvoiceFacts className="facts">
-            <div className="party">
-              <span>Odběratel</span>
-              <strong>{i.buyer.name}</strong>
-              <div>{i.buyer.seat}</div>
-              {i.buyer.ico && <div>IČO {i.buyer.ico}</div>}
-              {i.buyer.dic && <div>DIČ &nbsp; {i.buyer.dic}</div>}
-            </div>
-            <div>
-              {label("Vystaveno", date(i.issuedOn))}
-              {label(i.rate === null ? "Datum plnění" : "Zdanitelné plnění", date(i.suppliedOn))}
-              {label("Splatnost", date(i.dueOn))}
-              {i.variableSymbol && label("VS", i.variableSymbol)}
-              {i.bankAccount && label("Účet", i.bankAccount)}
-            </div>
-            <div>
-              {i.rate === null ? (
-                label("Fakturace", "Bez DPH")
-              ) : (
-                <>
-                  {label("Základ daně", money(i.tax.net) + " Kč")}
-                  {label(`DPH ${i.rate} %`, money(i.tax.vat) + " Kč")}
-                  {i.tax.gross !== i.claim.original && label("Včetně DPH", money(i.tax.gross) + " Kč")}
-                </>
-              )}
-              {label("Celkem", money(i.claim.original) + " Kč")}
-            </div>
+          <InvoiceSummary invoice={i}>
             <div className="balance">
               <span>Zbývá uhradit</span>
               <strong>{money(remaining)} Kč</strong>
@@ -179,43 +303,9 @@ export const Detail = memo(function Detail({
                 <Badge status={status} />
               )}
             </div>
-          </InvoiceFacts>
+          </InvoiceSummary>
         )}
-        {tab === 0 && i.issuer.registry && (
-          <div className="issuer-registration">
-            <strong>{i.issuer.name}</strong> · {i.issuer.seat} · IČO {i.issuer.ico}{" "}
-            {i.issuer.dic && " · DIČ " + i.issuer.dic}
-            <div>{documentRegistration.run(i.issuer.registry)}</div>
-          </div>
-        )}
-        {tab === 1 && (
-          <DataTable
-            labels={[
-              "Položka",
-              "Množství",
-              "Jedn. cena",
-              ...(i.rate === null ? [] : ["Základ", "DPH %", "DPH"]),
-              "Celkem v Kč",
-            ]}
-            count={i.items.length}
-          >
-            {i.items.map((item, k) => (
-              <TableRow key={k}>
-                <TableCell>{item.description}</TableCell>
-                <TableCell>{item.quantity}</TableCell>
-                <TableCell>{money(item.unitNet)}</TableCell>
-                {i.rate !== null && (
-                  <>
-                    <TableCell>{money(item.tax.net)}</TableCell>
-                    <TableCell>{i.rate} %</TableCell>
-                    <TableCell>{money(item.tax.vat)}</TableCell>
-                  </>
-                )}
-                <TableCell>{money(item.tax.gross)}</TableCell>
-              </TableRow>
-            ))}
-          </DataTable>
-        )}
+        {tab === 1 && <InvoiceLines invoice={i} />}
         {tab === 2 && (
           <DataTable labels={["Datum", "Doklad", "Má dáti", "Dal", "Částka v Kč"]} count={entries.length}>
             {entries.map((p, n) => (
@@ -230,125 +320,18 @@ export const Detail = memo(function Detail({
           </DataTable>
         )}
         {tab === 3 && (
-          <DataTable labels={["Datum", "Úhrada", "Číslo", "Uhrazeno v Kč"]} count={receipts.length}>
+          <DataTable labels={["Datum", "Číslo úhrady", "Uhrazeno v Kč"]} count={receipts.length}>
             {receipts.map((r) => (
               <TableRow key={r.id}>
                 <TableCell>{date(r.creditedOn)}</TableCell>
-                <TableCell>Banka</TableCell>
-                <TableCell>
-                  <Link root={root} id={r.id} label={r.reference} bank />
-                </TableCell>
+                <TableCell>{r.reference}</TableCell>
                 <TableCell>{money(r.amount)}</TableCell>
               </TableRow>
             ))}
           </DataTable>
         )}
       </TabContent>
+      {tab === 0 && <InvoiceContext invoice={i} />}
     </InvoicePanel>
-  );
-});
-
-type ListProps = { book: Book; root: string; query: string; selected: string };
-const Other = memo(function Other({ page, ...props }: ListProps & { page: Page }) {
-  const { book, root, query, selected } = props;
-  const cash = useMemo(() => {
-    if (page !== "bank" || needsDeclaration(book.company)) return;
-    const records = incomeRecords.run(book);
-    if (records.basis !== "accrual") {
-      return new Map(records.sales.map((r) => [r.id, r]));
-    }
-  }, [page, book]);
-  const found = (value: string) => value.toLocaleLowerCase("cs").includes(query.toLocaleLowerCase("cs"));
-  if (page === "bank") {
-    const invoices = new Map(book.invoices.map((i) => [i.id, i.number]));
-    const movements = [...book.receipts]
-      .sort((a, b) => b.creditedOn.localeCompare(a.creditedOn))
-      .filter((r) => found(r.reference + r.invoiceId));
-    return (
-      <DataTable
-        labels={[
-          "Datum platby",
-          "Datum výpisu",
-          "Pohyb",
-          "Faktura",
-          "Částka v Kč",
-          ...(cash ? ["Z toho DPH", "Příjem bez DPH"] : []),
-        ]}
-        count={movements.length}
-      >
-        {movements.map((r) => (
-          <TableRow key={r.id} className={selected === r.id ? "selected" : ""}>
-            <TableCell>{date(r.creditedOn)}</TableCell>
-            <TableCell>{r.statementOn ? date(r.statementOn) : "—"}</TableCell>
-            <TableCell>
-              <Link root={root} bank id={r.id} label={r.reference} />
-            </TableCell>
-            <TableCell>
-              <Link root={root} id={r.invoiceId} label={invoices.get(r.invoiceId) ?? r.invoiceId} />
-            </TableCell>
-            <TableCell>{money(r.amount)}</TableCell>
-            {cash && (
-              <>
-                <TableCell>{money(cash.get(r.id)!.vat)}</TableCell>
-                <TableCell>{money(cash.get(r.id)!.income)}</TableCell>
-              </>
-            )}
-          </TableRow>
-        ))}
-      </DataTable>
-    );
-  }
-  if (page === "journal") {
-    const lines = journal.run(book).flatMap((record) =>
-      pairs(record)
-        .filter((p) => found([record.id, p.debit, p.credit].join(" ")))
-        .map((p) => ({ record, p })),
-    );
-    return (
-      <DataTable labels={["Datum", "Zdroj", "Má dáti", "Dal", "Částka v Kč"]} count={lines.length}>
-        {lines.map(({ record: r, p }, n) => (
-          <TableRow key={n}>
-            <TableCell>{date(r.entry.date)}</TableCell>
-            <TableCell>
-              <Link root={root} id={r.id} bank={"reference" in r} label={"reference" in r ? r.reference : r.number} />
-            </TableCell>
-            <TableCell>{p.debit}</TableCell>
-            <TableCell>{p.credit}</TableCell>
-            <TableCell>{money(p.amount)}</TableCell>
-          </TableRow>
-        ))}
-      </DataTable>
-    );
-  }
-  return null;
-});
-export const Agendas = memo(function Agendas(props: Omit<ListProps, "query"> & { page: Page }) {
-  const [query, search] = useState("");
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === "k" && !document.querySelector("[role=dialog]")) {
-        e.preventDefault();
-        ref.current?.focus();
-      }
-    };
-    document.addEventListener("keydown", key);
-    return () => document.removeEventListener("keydown", key);
-  }, []);
-  return (
-    <RegisterPanel variant="outlined" className="register">
-      <Tools>
-        <TextField
-          className="search"
-          inputRef={ref}
-          type="search"
-          placeholder="Hledat…"
-          value={query}
-          onChange={(e) => search(e.target.value)}
-        />
-        <kbd>Ctrl K</kbd>
-      </Tools>
-      <Other {...props} query={query} />
-    </RegisterPanel>
   );
 });

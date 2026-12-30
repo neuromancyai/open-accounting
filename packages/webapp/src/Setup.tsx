@@ -6,11 +6,11 @@ import { PlanForm } from "./PlanForm.js";
 import { SubjectForm } from "./SubjectForm.js";
 import { editIdentity, initialSubjects, searchName, suggest } from "./subjectDraft.js";
 import { Link } from "react-router";
-import { UserProfile } from "@open-accounting/cloud/onboarding";
+import { UserProfile, type InitialSubject } from "@open-accounting/cloud/onboarding";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import type { Onboarding } from "@open-accounting/cloud";
-import type { Company, NewCompany } from "@open-accounting/ontology";
+import { businessRegimes, type SubjectIdentity } from "@open-accounting/ontology";
 import { RegimeForm } from "./RegimeForm.js";
 import { useIdentity, useSignOut } from "./App.js";
 import { Brand, Footer } from "./Launcher.js";
@@ -22,9 +22,12 @@ import { startPath, subjectRoot } from "./paths.js";
 import { SetupForm, FormActions, WizardMain, Wizard, SetupPanel } from "./Setup.styles.js";
 import { Launch, LaunchHeader } from "./Launcher.styles.js";
 
-const labels = { profile: "Uživatel", subject: "Subjekt", regime: "Evidence a DPH", plan: "Tarif" };
+const labels = { profile: "Uživatel", subject: "Subjekt", regime: "Evidence", plan: "Tarif" };
 type StepId = keyof typeof labels;
-type Stage = { id: Exclude<StepId, "plan"> } | { id: "plan"; company: NewCompany };
+type Stage =
+  | { id: "profile" | "subject" }
+  | { id: "regime"; identity: SubjectIdentity }
+  | { id: "plan"; company: InitialSubject };
 const fullName = (person: UserProfile) => [person.firstName, person.lastName].join(" ").trim();
 function ProfileForm({
   person,
@@ -88,15 +91,17 @@ export function Setup() {
   const [create] = api.useCreateCompanyMutation({ selectFromResult: () => ({}) });
   const first = !session.profile;
   const existing = first && session.companies.length > 0;
-  const steps: StepId[] = existing
-    ? ["profile"]
-    : first
-      ? ["profile", "subject", "regime", "plan"]
-      : ["subject", "regime"];
   const [stage, setStage] = useState<Stage>({ id: first ? "profile" : "subject" });
   const step = stage.id;
   const [person, setPerson] = useState<UserProfile>(session.profile ?? { firstName: "", lastName: "" });
   const [subjects, setSubjects] = useState(() => initialSubjects(fullName(person)));
+  const [osvcDraft, setOsvcDraft] = useState<InitialSubject>();
+  const steps: StepId[] = first ? ["profile"] : [];
+  if (!existing) {
+    steps.push("subject");
+    if (subjects.kind === "osvc") steps.push("regime");
+    if (first) steps.push("plan");
+  }
   const [search] = api.useSearchAresMutation({ selectFromResult: () => ({}) });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -104,14 +109,20 @@ export function Setup() {
     document.title = labels[step] + " · Open Accounting";
   }, [step]);
 
-  function backTo(id: "subject" | "regime", fields: Company) {
-    const { kind } = subjects;
-    setSubjects({ ...subjects, [kind]: { ...subjects[kind], fields } });
-    setStage({ id });
+  function selectSubject(identity: SubjectIdentity) {
     setError("");
+    if (identity.kind === "osvc") setStage({ id: "regime", identity });
+    else finish({ ...identity, declaration: { regime: businessRegimes.company[0] } });
   }
 
-  async function save(profile: UserProfile, company?: NewCompany, plan?: Onboarding["plan"]) {
+  function finish(company: InitialSubject) {
+    setError("");
+    if (company.kind === "osvc") setOsvcDraft(company);
+    if (first) setStage({ id: "plan", company });
+    else void save(person, company);
+  }
+
+  async function save(profile: UserProfile, company?: InitialSubject, plan?: Onboarding["plan"]) {
     if (busy) return;
     setError("");
     setBusy(true);
@@ -134,7 +145,10 @@ export function Setup() {
       const problem = (e as { data?: { error?: string; errors?: { pointer: string }[] } })?.data;
       const field =
         problem?.errors?.[0]?.pointer?.split("/").at(-1) ?? (problem?.error?.startsWith("ares-") ? "ico" : undefined);
-      if (company && (field === "name" || field === "ico" || field === "dic" || field === "seat")) {
+      if (company?.kind === "osvc" && (field === "flatTax" || problem?.error === "invalid-flat-tax")) {
+        setStage({ id: "regime", identity: company });
+        setError(errorText(e));
+      } else if (company && (field === "name" || field === "ico" || field === "dic" || field === "seat")) {
         const { kind } = subjects;
         const draft = subjects[kind];
         setSubjects({
@@ -188,7 +202,7 @@ export function Setup() {
       </LaunchHeader>
       <WizardMain>
         <Wizard className="setup-wrap" data-step={step}>
-          {steps.length > 1 && (
+          {!existing && (
             <Stepper alternativeLabel activeStep={steps.indexOf(step)}>
               {steps.map((id) => (
                 <Step key={id}>
@@ -201,7 +215,10 @@ export function Setup() {
             <PlanForm
               busy={busy}
               error={error}
-              back={() => backTo("regime", stage.company)}
+              back={() => {
+                setError("");
+                setStage(stage.company.kind === "osvc" ? { id: "regime", identity: stage.company } : { id: "subject" });
+              }}
               save={(plan) => void save(person, stage.company, plan)}
             />
           ) : (
@@ -210,28 +227,25 @@ export function Setup() {
               {step === "subject" && (
                 <SubjectForm
                   username={session.username}
-                  initial={subjects}
-                  back={
-                    first
-                      ? (updated) => {
-                          setSubjects(updated);
-                          setStage({ id: "profile" });
-                        }
-                      : undefined
-                  }
-                  next={(updated) => {
-                    setSubjects(updated);
-                    setStage({ id: "regime" });
-                  }}
+                  subjects={subjects}
+                  setSubjects={setSubjects}
+                  busy={busy}
+                  back={first ? () => setStage({ id: "profile" }) : undefined}
+                  next={selectSubject}
                 />
               )}
-              {step === "regime" && (
+              {stage.id === "regime" && (
                 <RegimeForm
-                  company={subjects[subjects.kind].fields}
+                  company={stage.identity}
+                  declaration={osvcDraft?.ico === stage.identity.ico ? osvcDraft.declaration : undefined}
                   busy={busy}
                   mode={first ? "continue" : "create"}
-                  save={(company) => (first ? setStage({ id: "plan", company }) : void save(person, company))}
-                  back={(updated) => backTo("subject", updated)}
+                  save={(updated) => finish({ ...stage.identity, declaration: updated })}
+                  back={(updated) => {
+                    setOsvcDraft(updated && { ...stage.identity, declaration: updated });
+                    setStage({ id: "subject" });
+                    setError("");
+                  }}
                 />
               )}
               {error && <Alert severity="error">{error}</Alert>}

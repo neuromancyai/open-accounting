@@ -1,8 +1,10 @@
+import { nonce } from "./styleNonce.js";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { setupListeners } from "@reduxjs/toolkit/query";
 import { Provider } from "react-redux";
 import { CssBaseline, ThemeProvider } from "@mui/material";
+import { SnackbarProvider } from "notistack";
 import { CacheProvider } from "@emotion/react";
 import createCache from "@emotion/cache";
 import { RouterProvider } from "react-router/dom";
@@ -14,7 +16,6 @@ import { theme } from "./theme.js";
 
 setupListeners(store.dispatch);
 const router = createBrowserRouter(routes);
-const nonce = document.querySelector<HTMLMetaElement>('meta[name="style-nonce"]')!.content;
 const cache = createCache({ key: "oa", nonce, prepend: true });
 createRoot(document.getElementById("app")!).render(
   <StrictMode>
@@ -22,9 +23,11 @@ createRoot(document.getElementById("app")!).render(
       <CacheProvider value={cache}>
         <ThemeProvider theme={theme}>
           <CssBaseline />
-          <NavigationContext.Provider value={router.navigate}>
-            <RouterProvider router={router} />
-          </NavigationContext.Provider>
+          <SnackbarProvider anchorOrigin={{ vertical: "bottom", horizontal: "center" }} preventDuplicate>
+            <NavigationContext.Provider value={router.navigate}>
+              <RouterProvider router={router} />
+            </NavigationContext.Provider>
+          </SnackbarProvider>
         </ThemeProvider>
       </CacheProvider>
     </Provider>

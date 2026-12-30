@@ -19,16 +19,10 @@ import { type Context, Heading } from "./Workspace.js";
 import { PageTitle } from "./layout.js";
 import { errorText } from "./messages.js";
 import { toUpload } from "./DocumentFiles.js";
-import { kinds } from "./documentForm.js";
+import { kinds as labels } from "./documentForm.js";
 import { date, money } from "./display.js";
 import { border, theme } from "./theme.js";
-export const labels = {
-  unknown: "Typ neurčen",
-  order: "Objednávka",
-  "order-confirmation": "Potvrzení objednávky",
-  "delivery-note": "Dodací list",
-  ...kinds,
-};
+export { labels };
 export const eventNames = { order: "Objednávka", delivery: "Dodání", supply: "Plnění" };
 export const eventLabel = (a: Activity) => eventNames[a.kind] + " " + a.number;
 export function targetLabel(target: EvidenceTarget, state: EvidenceState, records: DocumentRow[]) {
@@ -168,7 +162,7 @@ export function EvidenceView({ page, children }: { page: "inbox" | "orders"; chi
   }, [page, documentPage]);
   return (
     <>
-      <Heading page={page} context={context} />
+      <Heading page={page} />
       <EvidenceSurface
         ref={surface}
         data-view={page}

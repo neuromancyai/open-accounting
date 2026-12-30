@@ -1,11 +1,26 @@
 import { journal } from "./post.js";
 import type { Book } from "../entity/book.js";
 import { receivables } from "./book.js";
+import { invoiceTaxBreakdown } from "./invoiceTax.js";
+import type { Invoice, ReceivedInvoice } from "../entity/invoice.js";
 import { day, requireFact } from "../diagnostics.js";
 import { profile } from "../parameters.js";
 import { minor, czk } from "../entity/money.js";
 import { law } from "../statutes/index.js";
 import { incomeBasis, periodAt } from "./subject.js";
+
+// Reviewing a transcription, saving the record and posting it are different events.
+// The current book has no signature records for either responsibility in § 11.
+export function invoiceProgress(company: Book["company"], invoice: Invoice | ReceivedInvoice) {
+  const regime = periodAt(company, invoice.accountingDate ?? invoice.suppliedOn).regime;
+  if (regime !== "accounting") return { type: "evidence", regime } as const;
+  const entry = "entry" in invoice && invoice.entry.postedFrom === invoice.id ? invoice.entry : undefined;
+  return {
+    type: "accounting",
+    posting: entry ? { type: "posted", id: entry.id } : { type: "pending" },
+    missingConfirmations: ["transaction", "posting"],
+  } as const;
+}
 
 /** Independent views over the same source IDs up to and including the cut-off.
  * Only sales and incoming bank payments are classified. No inferred purchase deductions.
@@ -45,9 +60,16 @@ export const projectBook = {
     return {
       through,
       journalUse: period.regime === "accounting" ? "accounting" : "internal",
-      entries: journal.run(snapshot).map((row) => row.entry),
-      revenue: invoices.map((i) => ({ invoiceId: i.id, date: i.suppliedOn, amount: i.tax.net })),
-      outputVat: invoices.flatMap((i) => (i.tax.rate === null ? [] : [{ invoiceId: i.id, ...i.tax }])),
+      // Accounting entries follow the accounting date. VAT still follows the supply date.
+      entries: journal.run(book)
+        .filter((row) => row.entry.date <= through)
+        .map((row) => row.entry),
+      revenue: book.invoices
+        .filter((i) => i.entry.date <= through)
+        .map((i) => ({ invoiceId: i.id, date: i.entry.date, amount: i.tax.net })),
+      outputVat: invoices.flatMap((i) =>
+        i.tax.rate === null ? [] : invoiceTaxBreakdown(i).map((part) => ({ invoiceId: i.id, ...part })),
+      ),
       cash,
       claims,
       purchases: (book.purchases ?? [])

@@ -153,6 +153,14 @@ export const vat = {
   ),
   deduction: section("72", "Nárok na odpočet daně", "Nárok na odpočet DPH"),
   reverseCharge: section("92a", "Základní ustanovení", "Tuzemský režim přenesení daňové povinnosti"),
+  vatFilingPeriod: section(
+    "99", "Zdaňovací období", "Měsíční zdaňovací období plátce DPH",
+    "partial", "0.2.0", "Evidujeme volbu plátce bez výpočtu lhůt pro podání.",
+  ),
+  vatFilingPeriodChange: section(
+    "99a", "Změna zdaňovacího období", "Evidence změn mezi měsíčním a čtvrtletním obdobím",
+    "partial", "0.2.0", "Neověřujeme podmínky ani oznámení změny správci daně.",
+  ),
   vatRecords: section(
     "100",
     "Evidence pro účely daně z přidané hodnoty",

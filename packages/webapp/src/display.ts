@@ -17,7 +17,9 @@ export function pairs(record: Invoice | Settlement) {
     bank: "221001",
     roundingGain: "648000",
     roundingLoss: "548000",
-    outputVat: "rate" in record && record.rate === 12 ? "343012" : "343021",
+    outputVat: "rate" in record && record.rate === "mixed"
+      ? chart.outputVat
+      : "rate" in record && record.rate === 12 ? "343012" : "343021",
   };
   return postingPairs.run(record.entry, accounts);
 }

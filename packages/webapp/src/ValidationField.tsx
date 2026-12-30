@@ -16,7 +16,7 @@ const FeedbackLine = styled("span")({
   "& a": { flex: "none" },
 });
 
-type ValidationFieldProps = TextFieldProps & { issue?: string };
+type ValidationFieldProps = TextFieldProps & { issue?: string; suggestions?: ReactNode; feedbackId?: string };
 
 function Feedback({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -38,7 +38,7 @@ function Feedback({ children }: { children: ReactNode }) {
   );
 }
 
-export function ValidationField({ issue, helperText, ...props }: ValidationFieldProps) {
+export function ValidationField({ issue, helperText, suggestions, feedbackId, ...props }: ValidationFieldProps) {
   const constraint = issue ? constraintFor(issue) : undefined;
   const source = constraint?.kind === "law" ? constraint.source : undefined;
   const message = issue ? validationText(issue) : helperText;
@@ -47,14 +47,17 @@ export function ValidationField({ issue, helperText, ...props }: ValidationField
       {...props}
       error={props.error || !!issue}
       helperText={
-        <FeedbackLine className="field-feedback" aria-live="polite">
-          {message && <Feedback>{message}</Feedback>}
-          {source && (
-            <a href={source.section} target="_blank" rel="noopener" title={source.title + " · " + source.provision}>
-              {source.provision.split("(")[0]}
-            </a>
-          )}
-        </FeedbackLine>
+        <>
+          {suggestions}
+          <FeedbackLine id={feedbackId} className="field-feedback" aria-live="polite">
+            {message && <Feedback>{message}</Feedback>}
+            {source && (
+              <a href={source.section} target="_blank" rel="noopener" title={source.title + " · " + source.provision}>
+                {source.provision.split("(")[0]}
+              </a>
+            )}
+          </FeedbackLine>
+        </>
       }
     />
   );

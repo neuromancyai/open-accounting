@@ -150,6 +150,7 @@ export class Auth {
   constructor(
     readonly origin: string,
     readonly send: SendMail,
+    readonly onLogin: () => void,
   ) {
     this.rpID = new URL(origin).hostname;
   }
@@ -295,6 +296,7 @@ export class Auth {
         created: Date.now(),
       });
       const replacements = v.purpose === "add" ? undefined : await codes(tx, account);
+      if (v.purpose !== "add") account.lastLoginAt = Date.now();
       const token = await rotate(tx, account, b.session);
       if (v.purpose !== "sign-up")
         await this.send(
@@ -306,6 +308,7 @@ export class Auth {
         );
       return { token, session: await session(tx, account), codes: replacements };
     });
+    if (v.purpose !== "add") this.onLogin();
     out.session(result.token);
     if (v.purpose === "restore") out.recovery("");
     return { session: result.session, codes: result.codes };
@@ -388,6 +391,7 @@ export class Auth {
       }
       if (v.purpose === "cancel" || v.purpose === "codes") await tx.nativeDelete(Recovery, { user: account.id });
       const replacements = v.purpose === "codes" ? await codes(tx, account) : undefined;
+      if (v.purpose === "sign-in") account.lastLoginAt = Date.now();
       const token = await rotate(tx, account, b.session);
       if (v.purpose !== "sign-in")
         await this.send(
@@ -402,6 +406,7 @@ export class Auth {
       return { token, session: await session(tx, account), codes: replacements };
     });
     if (done.account) return this.enrollment(em, out, "add", done.account.id, done.account.email, digest(b.session));
+    if (v.purpose === "sign-in") this.onLogin();
     out.session(done.token);
     if (v.purpose === "cancel" || v.purpose === "codes") out.recovery("");
     return { session: done.session, codes: done.codes };

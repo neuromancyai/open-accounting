@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { styled } from "@mui/material/styles";
-import Order from "@mui/icons-material/Inventory2Outlined";
+import Source from "@mui/icons-material/DescriptionOutlined";
 import Delivery from "@mui/icons-material/LocalShippingOutlined";
 import Invoice from "@mui/icons-material/ReceiptLongOutlined";
 import Correction from "@mui/icons-material/DriveFileRenameOutline";
@@ -9,18 +9,18 @@ import History from "@mui/icons-material/History";
 
 const documents = [
   {
-    title: "Objednávka",
+    title: "Podklad",
     label: "100 ks",
-    number: "OBJ-026",
-    Icon: Order,
-    event: "Petra přijala objednávku na 100 krabic po 100 Kč a rozdělila ji do dvou dodávek.",
+    number: "P-026",
+    Icon: Source,
+    event: "Petra nahrála rozpis dvou dodávek. Celkem jde o 100 krabic po 100 Kč.",
   },
   {
     title: "Dodací list",
     label: "60 ks",
     number: "DL-031",
     Icon: Delivery,
-    event: "Tomáš odeslal prvních 60 krabic. Z objednávky zbývá dodat ještě 40 kusů.",
+    event: "Tomáš odeslal prvních 60 krabic. Zbývá dodat ještě 40 kusů.",
   },
   {
     title: "Dodací list",
@@ -41,7 +41,7 @@ const documents = [
     label: "4 000 Kč",
     number: "FV-042",
     Icon: Invoice,
-    event: "Petra vyfakturovala zbývajících 40 krabic. Obě faktury vedou ke stejné objednávce.",
+    event: "Petra vystavila fakturu za zbývajících 40 krabic podle dodacího listu DL-032.",
   },
   {
     title: "Opravný doklad",
@@ -72,7 +72,7 @@ export function DocumentFlow() {
   const [selected, select] = useState(0);
   const current = documents[selected];
   return (
-    <Flow aria-label="Příklad objednávky se dvěma dodávkami" role="group">
+    <Flow aria-label="Příklad dokladů ke dvěma dodávkám" role="group">
       <div className="network">
         <svg aria-hidden="true" viewBox="0 0 600 500" preserveAspectRatio="none">
           {paths.map((d, i) => (

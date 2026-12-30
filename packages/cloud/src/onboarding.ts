@@ -3,8 +3,8 @@ import type { CompanyLookup, RegistrySuggestion } from "./ares.js";
 import {
   ContractError,
   openBusiness,
-  type SubjectIdentity,
-  type NewCompany,
+  SubjectIdentity,
+  Declaration,
   type DiagnosticCode,
 } from "@open-accounting/ontology";
 
@@ -20,17 +20,20 @@ const name = z
 
 export const UserProfile = z.object({ firstName: name, lastName: name });
 export type UserProfile = z.output<typeof UserProfile>;
-// The interactive wizard records one default for the year. Imports can still use
-// the full multi-period ontology contract.
-export const InitialSubject = openBusiness.schema.refine((c) => c.periods.length === 1, {
+// The wizard only collects the annual declaration. Older clients explicitly
+// selected an opening VAT status and can still submit that single period.
+export const InitialSubject = SubjectIdentity.extend({ declaration: Declaration });
+export type InitialSubject = z.infer<typeof InitialSubject>;
+const declaredSubject = openBusiness.schema.refine((c) => c.periods.length === 1, {
   path: ["periods"],
   error: "single-vat-status",
 });
+export const SubjectInput = z.union([InitialSubject, declaredSubject]);
 // All accounts use Free while Personal and Enterprise are previews. Older clients omit the plan.
 export const SignUpPlan = z.literal("free", { error: "invalid-request" });
 export const Onboarding = z.object({
   profile: UserProfile,
-  company: InitialSubject.optional(),
+  company: SubjectInput.optional(),
   plan: SignUpPlan.optional(),
 });
 export type Onboarding = z.output<typeof Onboarding>;
@@ -54,7 +57,7 @@ export function identityErrors(identity: SubjectIdentity, record: RegistrySugges
   return errors;
 }
 
-export async function confirmedCompany(company: NewCompany, lookup: CompanyLookup, prefix: "" | "/company") {
+export async function confirmedCompany<T extends SubjectIdentity>(company: T, lookup: CompanyLookup, prefix: "" | "/company") {
   const record = await lookup(company.ico);
   const problems = Object.entries(identityErrors(company, record)).map(([field, code]) => ({
     code,

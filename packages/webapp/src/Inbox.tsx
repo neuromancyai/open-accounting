@@ -1,8 +1,9 @@
 import { useWork } from "./WorkSession.js";
 import { memo, useState, useMemo, useRef, useEffect, useId, type ReactNode } from "react";
 import { get, useForm, useFieldArray, useController } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { formDefaults, DocumentTypeField, ObservationFields, ObservationLines } from "./ObservationFields.js";
+import { formDefaults, observationRules, DocumentTypeField, ObservationFields, ObservationLines } from "./ObservationFields.js";
+import { useRecognitionReview } from "./useRecognitionReview.js";
+import { RecognitionDialog } from "./RecognitionWarning.js";
 import { Link, useBeforeUnload, useBlocker, useLocation, useNavigate, useSearchParams } from "react-router";
 import {
   Alert,
@@ -23,16 +24,10 @@ import {
 import { styled } from "@mui/material/styles";
 import Delete from "@mui/icons-material/DeleteOutline";
 import Search from "@mui/icons-material/SearchRounded";
-import Checked from "@mui/icons-material/CheckBoxRounded";
-import Unchecked from "@mui/icons-material/CheckBoxOutlineBlankRounded";
 import AllTypes from "@mui/icons-material/FilterListOffRounded";
 import Empty from "@mui/icons-material/InboxOutlined";
-import Restore from "@mui/icons-material/RestoreFromTrashOutlined";
 import AddTask from "@mui/icons-material/AddTaskRounded";
-import HistoryIcon from "@mui/icons-material/HistoryRounded";
 import Back from "@mui/icons-material/ArrowBackRounded";
-import Task from "@mui/icons-material/AssignmentOutlined";
-import Import from "@mui/icons-material/FileDownloadOutlined";
 import Upload from "@mui/icons-material/CloudUploadOutlined";
 import Download from "@mui/icons-material/DownloadOutlined";
 import OpenInNew from "@mui/icons-material/OpenInNewRounded";
@@ -43,6 +38,7 @@ import {
   correctObservation,
   evidenceUsage,
   EvidenceKind,
+  observationLineLimit,
   type EvidenceDocument,
   type DocumentRow,
   Observation,
@@ -51,15 +47,16 @@ import {
 import type { Library } from "@open-accounting/cloud";
 import { api, useAppDispatch } from "./state.js";
 import { border, theme } from "./theme.js";
-import { editorColumn, editorActions } from "./DocumentEditor.styles.js";
+import { DetailColumn as DocumentPage, DetailHeader as DocumentHeader } from "./DetailPage.styles.js";
 import { LoaderButton } from "./LoaderButton.js";
 import { PageTitle } from "./layout.js";
 import { taskReference } from "./TaskTable.js";
 import { ListFilter, ListStates, ListToolbar, ListTools } from "./ListToolbar.js";
+import { DocumentTypeOption } from "./DocumentType.js";
 import {
   DocumentIcon,
-  documentIcons,
   DocumentTitle,
+  differencesLabel,
   recognitionIndex,
   recognitionCaption,
   recognitionSearch,
@@ -67,13 +64,31 @@ import {
   type Recognition,
 } from "./EvidenceRecognition.js";
 import { openEvidenceFile, previewType } from "./DocumentFiles.js";
+import { DropZone, useFileDrop } from "./FileDropZone.js";
 import { validationText } from "./messages.js";
-import { Connections } from "./EvidenceLinks.js";
 import type { SectionHandle } from "./EvidenceSection.js";
 import { EvidenceTimeline } from "./EvidenceTimeline.js";
 import { EvidenceView, MasterDetail, labels, docLabel, targetLabel, Generated, type Desk } from "./EvidenceView.js";
 
 const statuses = { all: "Všechny", pending: "Nepřiřazeno", sorted: "Přiřazeno" };
+function UnassignedChip() {
+  return (
+    <Chip
+      component="span"
+      size="small"
+      label={statuses.pending}
+      sx={{
+        height: 22,
+        fontSize: 12,
+        fontWeight: 500,
+        color: "#885506",
+        background: "#fff3d9",
+        "@container (max-width: 560px)": { height: 18, fontSize: 11 },
+      }}
+    />
+  );
+}
+
 const DocumentTypeFilter = memo(function DocumentTypeFilter({ kinds }: { kinds: EvidenceKind[] }) {
   const [params, setParams] = useSearchParams();
   const changeKinds = (selected: string[]) => {
@@ -90,20 +105,11 @@ const DocumentTypeFilter = memo(function DocumentTypeFilter({ kinds }: { kinds: 
         <AllTypes sx={{ fontSize: 19, color: "action.active" }} />
         Všechny typy
       </MenuItem>
-      {EvidenceKind.options.map((kind) => {
-        const Icon = documentIcons[kind];
-        return (
-          <MenuItem key={kind} value={kind}>
-            <Icon sx={{ fontSize: 19, color: "action.active" }} />
-            {labels[kind]}
-            {kinds.includes(kind) ? (
-              <Checked color="primary" fontSize="small" sx={{ ml: "auto" }} />
-            ) : (
-              <Unchecked fontSize="small" sx={{ ml: "auto", color: "action.disabled" }} />
-            )}
-          </MenuItem>
-        );
-      })}
+      {EvidenceKind.options.map((kind) => (
+        <MenuItem key={kind} value={kind}>
+          <DocumentTypeOption kind={kind} selected={kinds.includes(kind)} />
+        </MenuItem>
+      ))}
     </ListFilter>
   );
 });
@@ -124,112 +130,12 @@ const RecordFilter = styled("div")({
   "@container (max-width: 720px)": { width: "100%" },
 });
 
-const DropZone = styled("button")({
-  position: "relative",
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: 5,
-  minHeight: 164,
-  padding: "22px 16px",
-  overflow: "hidden",
-  border: "1.5px dashed #b3b0ef",
-  borderRadius: 14,
-  background: "#fafaff",
-  color: "inherit",
-  font: "inherit",
-  fontSize: 16,
-  textAlign: "center",
-  textWrap: "balance",
-  cursor: "pointer",
-  "& svg": {
-    fontSize: 48,
-    padding: 9,
-    marginBottom: 5,
-    borderRadius: 14,
-    color: theme.palette.primary.main,
-    background: "#eeedff",
-  },
-  "& strong": { color: theme.palette.primary.main, fontWeight: 650 },
-  "&:enabled:hover, &[data-dragging=true]": {
-    borderColor: theme.palette.primary.main,
-    background: "#f6f6fc",
-    "& svg": { background: "#e4e2ff" },
-  },
-  "&:focus-visible": { outline: "2px solid " + theme.palette.primary.main, outlineOffset: 3 },
-  "&:disabled": { cursor: "wait" },
-  "& .MuiLinearProgress-root": { position: "absolute", bottom: 0, insetInline: 0 },
-  "@media (max-width: 600px)": { minHeight: 144, padding: "16px 12px", fontSize: 15 },
-});
 const Downloads = styled("div")({
   display: "grid",
   gridTemplateColumns: "minmax(0, 1fr)",
   gap: 8,
   "& .MuiButton-root": { minHeight: 40, overflowWrap: "anywhere" },
   "& a": { justifySelf: "end", fontSize: 13 },
-});
-const References = styled("nav")({
-  display: "flex",
-  flexWrap: "wrap",
-  gap: 6,
-  "& a": {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 6,
-    borderRadius: 8,
-    fontSize: 13,
-    fontWeight: 600,
-    padding: "7px 10px",
-    background: "#f0efff",
-  },
-  "& a:hover": { background: "#e5e2ff" },
-  "& svg": { fontSize: 17 },
-});
-const DocumentPage = styled("div")({
-  ...editorColumn,
-  containerType: "inline-size",
-  paddingBottom: 32,
-  "& .detail > .MuiPaper-root": { padding: "22px 26px 26px", minWidth: 0 },
-  "& .detail > .MuiPaper-root:empty": { display: "none" },
-  "&& .detail": { padding: 0, borderRadius: 0, overflow: "visible" },
-  "& .inline .MuiButton-root": { minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" },
-  "& .actions": { ...editorActions, marginTop: 24, paddingTop: 20, borderTop: border },
-  "& .MuiInputBase-root": { fontSize: 14 },
-  "@media(max-width:720px)": {
-    paddingBottom: 20,
-    "& .detail": { gap: 12 },
-    "& .detail > .MuiPaper-root": { padding: 16 },
-    "& .actions": { marginTop: 16, paddingTop: 16 },
-    "&& .grid": { gridTemplateColumns: "minmax(0, 1fr)" },
-  },
-});
-const DocumentHeader = styled("div")({
-  display: "flex",
-  alignItems: "center",
-  gap: 12,
-  "& > div": { flex: 1, minWidth: 0 },
-  "& small": { display: "block", marginTop: 2 },
-  marginBottom: 18,
-  "@container (max-width: 490px)": {
-    "& .go-back": { minWidth: 36, padding: 8 },
-    "& .go-back .MuiButton-startIcon": { margin: 0 },
-    "& .go-back .caption": { display: "none" },
-  },
-  "@container (max-width: 600px)": {
-    gap: 8,
-    // Keep room for two title lines and the status when the header actions disappear.
-    minHeight: 67,
-    "& h1": { fontSize: 17 },
-    "& [data-document-title] > :first-child": {
-      display: "-webkit-box",
-      WebkitBoxOrient: "vertical",
-      WebkitLineClamp: 2,
-      whiteSpace: "normal",
-      overflowWrap: "anywhere",
-    },
-    "& .recognition-label": { display: "none" },
-  },
 });
 const ActionBar = styled("span")({
   display: "flex",
@@ -246,7 +152,6 @@ const EvidenceRow = styled("div")({
   "&& .entry small": { marginTop: 2 },
   "& .row-tools": { display: "flex", alignItems: "center", gap: 12, marginRight: 14, flexShrink: 0 },
   "& .row-tools:empty": { display: "none" },
-  "& .MuiChip-root": { height: 22, fontSize: 12, fontWeight: 500, color: "#885506", background: "#fff3d9" },
   "& .MuiIconButton-root": { width: 40, height: 40 },
   "@container (max-width: 560px)": {
     "&& .entry": {
@@ -256,7 +161,7 @@ const EvidenceRow = styled("div")({
       gap: "4px 9px",
     },
     "& .row-tools": { flexDirection: "column-reverse", gap: 0, marginRight: 8 },
-    "& .MuiChip-root": { height: 18, fontSize: 11, marginBottom: 4 },
+    "& .MuiChip-root": { marginBottom: 4 },
   },
 });
 const EmptyMessage = styled("h3")({
@@ -279,8 +184,7 @@ const EvidenceActions = memo(function EvidenceActions({
   const { root, save, state, busy, readonly } = desk;
   const [removing, confirmRemoval] = useState(false);
   const dialogTitle = useId();
-  if (readonly) return null;
-  const archived = doc.status === "archived";
+  if (readonly || doc.status === "archived") return null;
   const disabled = busy || recognizing;
   const actionHint = recognizing ? "Počkejte na dokončení rozpoznávání" : undefined;
   async function remove() {
@@ -290,7 +194,7 @@ const EvidenceActions = memo(function EvidenceActions({
   return (
     <>
       <ActionBar role="group" aria-label="Akce podkladu">
-        {!archived && canCreateTask && (
+        {canCreateTask && (
           <Tooltip title={actionHint ?? "Vytvořit úkol"} arrow>
             <span>
               <IconButton
@@ -304,39 +208,25 @@ const EvidenceActions = memo(function EvidenceActions({
             </span>
           </Tooltip>
         )}
-        {archived ? (
-          <Tooltip title={actionHint ?? "Obnovit podklad"} arrow>
-            <span>
-              <IconButton
-                aria-label="Obnovit podklad"
-                disabled={disabled}
-                onClick={() => void save({ type: "review", document: doc.id, status: "pending" })}
-              >
-                <Restore fontSize="small" />
-              </IconButton>
-            </span>
-          </Tooltip>
-        ) : (
-          <Tooltip title={actionHint ?? "Odstranit podklad"} arrow>
-            <span>
-              <IconButton aria-label="Odstranit podklad" disabled={disabled} onClick={() => confirmRemoval(true)}>
-                <Delete fontSize="small" />
-              </IconButton>
-            </span>
-          </Tooltip>
-        )}
+        <Tooltip title={actionHint ?? "Odstranit podklad"} arrow>
+          <span>
+            <IconButton aria-label="Odstranit podklad" disabled={disabled} onClick={() => confirmRemoval(true)}>
+              <Delete fontSize="small" />
+            </IconButton>
+          </span>
+        </Tooltip>
       </ActionBar>
       {removing && (
         <Dialog open onClose={() => confirmRemoval(false)} aria-labelledby={dialogTitle}>
           <DialogTitle id={dialogTitle}>Odstranit podklad?</DialogTitle>
           <DialogContent sx={{ overflowWrap: "anywhere" }}>
-            Podklad „{docLabel(doc, state)}“ zmizí ze seznamu. Soubory, historie a existující vazby zůstanou uložené.
+            Odstraníte podklad „{docLabel(doc, state)}“ a zrušíte všechny jeho vazby.
           </DialogContent>
           <DialogActions>
             <Button autoFocus onClick={() => confirmRemoval(false)}>
               Zrušit
             </Button>
-            <Button color="error" disabled={disabled || archived} onClick={() => void remove()}>
+            <Button color="error" disabled={disabled} onClick={() => void remove()}>
               Odstranit
             </Button>
           </DialogActions>
@@ -357,7 +247,7 @@ function Queue({ desk }: { desk: Desk }) {
   const session = useWork();
   const fileInput = useRef<HTMLInputElement>(null);
   const canUpload = !readonly && !session.id;
-  const [drag, over] = useState(false);
+  const { dragging, handlers } = useFileDrop(canUpload && !busy, upload);
   const [search, setSearch] = useState("");
   const [resetVersion, resetEditor] = useState(0);
   const path = root + "/inbox";
@@ -388,7 +278,7 @@ function Queue({ desk }: { desk: Desk }) {
   const usage = useMemo(() => evidenceUsage(state, library ?? emptyLibrary), [state, library]);
   const index = useMemo(() => recognitionIndex(state, library), [state, library]);
   const doc = state.documents.find((d) => d.id === item);
-  const current = doc && index.recognition(doc.id, doc.files);
+  const current = doc && index.recognition(doc);
   const used = item ? usage.get(item) : undefined;
   const requested = params.get("status");
   const tab = requested === "pending" || requested === "sorted" ? requested : "all";
@@ -417,13 +307,11 @@ function Queue({ desk }: { desk: Desk }) {
     if (item) return [];
     return (
       state.documents
-        // Existing record links still open their originals after removal from Podklady.
-        .filter((d) => record || d.status !== "archived")
+        .filter((d) => d.status !== "archived")
         .map((d) => {
           const used = usage.get(d.id)!;
           const status: Exclude<keyof typeof statuses, "all"> = used.sorted ? "sorted" : "pending";
-          const scans = d.files.flatMap((id) => library?.recognition[id] ?? []);
-          const recognition = index.recognition(d.id, d.files);
+          const recognition = index.recognition(d);
           const fileName = files.get(d.files[0])?.name;
           const { kind, number } = d.data;
           const title = number ? labels[kind] + " " + number : kind === "unknown" && fileName ? fileName : labels[kind];
@@ -437,7 +325,7 @@ function Queue({ desk }: { desk: Desk }) {
               ...Object.values(header),
               ...(lines ?? []).flatMap(Object.values),
               ...d.files.map((id) => files.get(id)?.name),
-              ...scans.map(recognitionSearch),
+              ...recognitionSearch(d, state, library),
               ...used.tasks.map((t) => taskReference(t.number)),
               ...used.imports,
               ...used.changes.map((c) => c.title),
@@ -447,7 +335,7 @@ function Queue({ desk }: { desk: Desk }) {
         })
         .reverse()
     );
-  }, [item, state, usage, library, record, index, files]);
+  }, [item, state, usage, library, index, files]);
   const query = normalized(search.trim());
   const { list, counts } = useMemo(() => {
     const counts = { all: 0, pending: 0, sorted: 0 };
@@ -464,7 +352,7 @@ function Queue({ desk }: { desk: Desk }) {
   if (item)
     return (
       <Detail
-        key={item + JSON.stringify(doc?.data) + resetVersion}
+        key={item + JSON.stringify([doc?.data, doc?.unresolved]) + resetVersion}
         discard={() => resetEditor((version) => version + 1)}
         records={records}
         doc={doc}
@@ -512,21 +400,7 @@ function Queue({ desk }: { desk: Desk }) {
       </Detail>
     );
   return (
-    <div
-      className="stack"
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (canUpload && !busy && e.dataTransfer.types.includes("Files")) over(true);
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) over(false);
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        over(false);
-        if (canUpload && !busy) void upload(Array.from(e.dataTransfer.files));
-      }}
-    >
+    <div className="stack" {...handlers}>
       <MasterDetail
         title="Podklady"
         back={back}
@@ -539,7 +413,7 @@ function Queue({ desk }: { desk: Desk }) {
                   aria-labelledby="upload-action"
                   aria-describedby="upload-formats"
                   disabled={busy}
-                  data-dragging={drag}
+                  data-dragging={dragging}
                   onClick={() => fileInput.current?.click()}
                 >
                   <Upload />
@@ -628,7 +502,7 @@ function Queue({ desk }: { desk: Desk }) {
                   </div>
                 </Link>
                 <span className="row-tools">
-                  {library && status === "pending" && <Chip component="span" size="small" label={statuses.pending} />}
+                  {library && status === "pending" && <UnassignedChip />}
                   <EvidenceActions
                     doc={d}
                     desk={desk}
@@ -651,7 +525,7 @@ function Queue({ desk }: { desk: Desk }) {
                         : "Zatím prázdné"}
                 </EmptyMessage>
                 {!record && !query && !kinds.length && tab === "pending" && (
-                  <p>Podklady lze uložit i bez objednávky nebo faktury</p>
+                  <p>Podklady lze uložit i bez přiřazení k dokladu</p>
                 )}
               </div>
             )}
@@ -690,23 +564,42 @@ function Detail({
   const extraSection = useRef<SectionHandle>(null);
   const linesSection = useRef<SectionHandle>(null);
   const data = doc?.data ?? emptyObservation;
-  const {
-    register,
-    control,
-    handleSubmit,
-    formState: { isDirty: dirty },
-  } = useForm<Observation>({
+  const editor = useForm<Observation>({
     defaultValues: useMemo(() => formDefaults(data), [data]),
-    resolver: zodResolver(Observation),
     mode: "onTouched",
   });
+  const { register, control, handleSubmit, formState: { isDirty } } = editor;
+  const { fields, append, remove: removeLine } = useFieldArray({ control, name: "lines" });
+  // Field-array IDs follow the same row when a preceding row is deleted.
+  const [sources] = useState(() => new Map(fields.map(({ id }, i) => [id, i])));
+  const sourceIndices = fields.map(({ id }) => sources.get(id) ?? null);
+  const recognizing = current?.status === "pending";
+  const totalIssues = doc?.unresolved?.length ?? 0;
+  const needsReview = totalIssues > 0;
+  const missingReview = needsReview && current?.differences?.length !== totalIssues;
+  const locked = readonly || doc?.status === "archived" || recognizing || missingReview;
+  const { review, explicitEmpty, dialog } = useRecognitionReview(editor, current?.differences, sourceIndices, locked || busy);
+  const remaining = review?.warnings.size ?? 0;
+  const dirty = isDirty || explicitEmpty.size > 0 || (needsReview && sourceIndices.some((source, i) => source !== i));
+  const [attempted, setAttempted] = useState(false);
+  function showDifference() {
+    const first = form.current?.querySelector<HTMLButtonElement>("[data-uncertainty]");
+    if (!first) return;
+    extraSection.current?.reveal(first);
+    linesSection.current?.reveal(first);
+    first.focus();
+    first.scrollIntoView({ block: "center" });
+  }
   const created = useRef(false);
   const blocker = useBlocker(() => dirty && !created.current);
   useBeforeUnload((event) => {
     if (dirty && !created.current) event.preventDefault();
   });
-  const { fields, append, remove: removeLine } = useFieldArray({ control, name: "lines" });
-  const { field: kindField, fieldState: kindState } = useController({ control, name: "kind" });
+  const { field: kindField, fieldState: kindState } = useController({
+    control,
+    name: "kind",
+    rules: observationRules(Observation.shape.kind),
+  });
   const kind = kindField.value;
   const conflict = useMemo(() => {
     if (!doc || data.kind === kind) return;
@@ -716,22 +609,16 @@ function Detail({
     const name = targetLabel(link, state, records);
     return "Před změnou typu odpojte vazbu „" + name + "“";
   }, [doc, data.kind, kind, desk.workspace.book.company.ico, records, state]);
-  // Field-array IDs follow the same row when a preceding row is deleted.
-  const [sources] = useState(() => new Map(fields.map(({ id }, i) => [id, i])));
-  const recognizing = current?.status === "pending";
-  const locked = readonly || doc?.status === "archived" || recognizing;
   const actionsDisabled = !dirty || locked || busy;
+  const saveDisabled = actionsDisabled || !!conflict || fields.length > observationLineLimit;
   const generated = state.activities.find((a) => a.id === doc?.generatedFrom);
   const submit = handleSubmit(
-    async (values) => {
-      if (actionsDisabled || conflict) return;
+    async (input) => {
+      const parsed = Observation.safeParse(input);
+      if (!parsed.success) return desk.fail(validationText(parsed.error.issues[0]?.message) ?? "Neplatné údaje podkladu");
+      const values = parsed.data;
       const action = doc
-        ? correctObservation(
-            doc,
-            values,
-            doc.files,
-            fields.map(({ id }) => sources.get(id) ?? null),
-          )
+        ? correctObservation(doc, values, doc.files, sourceIndices, explicitEmpty)
         : { type: "capture" as const, files: [], data: values };
       if (!action) return discard();
       const result = await save(action);
@@ -757,7 +644,7 @@ function Detail({
     confirmDiscard(false);
     blocker.reset?.();
   };
-  const usageLabel = archived ? "Odstraněno ze seznamu" : used?.sorted ? statuses.sorted : library && statuses.pending;
+  const fileName = origin?.type === "upload" ? origin.file.name : state.artifacts.find((f) => f.id === doc?.files[0])?.name;
   return (
     <DocumentPage role="region" aria-label="Detail podkladu">
       <DocumentHeader data-document-header>
@@ -767,7 +654,7 @@ function Detail({
             <DocumentTitle
               title={
                 doc
-                  ? docLabel({ ...doc, data: { ...data, kind } }, state)
+                  ? [labels[kind], data.number].filter(Boolean).join(" ")
                   : item === "new" && !readonly
                     ? "Nový podklad"
                     : "Podklad není dostupný"
@@ -775,145 +662,125 @@ function Detail({
               recognition={dirty ? undefined : current}
             />
           </PageTitle>
-          {doc && (
-            <small>
-              {dirty
-                ? "Neuložené změny"
-                : current && (
-                    <span
-                      className={
-                        current.status === "done" || current.status === "manual" ? "recognition-label" : undefined
-                      }
-                    >
-                      {current.label}
-                      {usageLabel && " · "}
-                    </span>
-                  )}
-              {!dirty && usageLabel}
-            </small>
-          )}
+          {fileName && <small title={fileName}>{fileName}</small>}
         </div>
-        {!dirty && doc && (
-          <EvidenceActions
-            doc={doc}
-            desk={desk}
-            recognizing={recognizing}
-            canCreateTask={!session.id}
-            onRemoved={onBack}
-          />
-        )}
+        <span className="header-tools">
+          {library && used && !used.sorted && <UnassignedChip />}
+          {!dirty && doc && (
+            <EvidenceActions
+              doc={doc}
+              desk={desk}
+              recognizing={recognizing}
+              canCreateTask={!session.id}
+              onRemoved={onBack}
+            />
+          )}
+        </span>
         <Button className="go-back" startIcon={<Back />} aria-label="Zpět na podklady" onClick={onBack} disabled={busy}>
           <span className="caption">Zpět</span>
         </Button>
       </DocumentHeader>
+      {remaining > 0 && (
+        <Alert severity="warning" role="status" sx={{ mb: 2, alignItems: "center" }}>
+          <strong>{differencesLabel(remaining)}</strong>
+          {" · "}
+          {attempted
+            ? "Před uložením vyřešte všechny označené údaje."
+            : "Klikněte na označený údaj a vyberte přepis nebo zadejte vlastní hodnotu."}
+        </Alert>
+      )}
       <div className="detail" data-recognition={current?.status}>
-        <Paper className="stack" variant="outlined">
-          {children}
-          {generated && doc?.data.kind !== "invoice" && (
-            <div className="inline">
-              <Button onClick={() => window.print()} startIcon={<Print />}>
-                Vytisknout
-              </Button>
-            </div>
-          )}
-          {doc &&
-            !locked &&
-            !session.id &&
-            origin?.type === "upload" &&
-            /\.(xml|ndjson|jsonl)$/i.test(origin.file.name) && (
+        {!archived && (
+          <Paper className="stack" variant="outlined">
+            {children}
+            {generated && doc?.data.kind !== "invoice" && (
               <div className="inline">
-                <Button disabled={dirty || busy} component={Link} to={root + "/task/imports?source=" + doc.id}>
-                  Připravit import
+                <Button onClick={() => window.print()} startIcon={<Print />}>
+                  Vytisknout
                 </Button>
               </div>
             )}
-          {generated && doc ? (
-            <Generated event={generated} doc={doc} />
-          ) : (
-            (doc || (item === "new" && !readonly)) && (
-              <form ref={form} onSubmit={submit} aria-busy={recognizing} noValidate>
-                <fieldset className="stack body" disabled={locked || busy}>
-                  <DocumentTypeField
-                    field={kindField}
-                    disabled={locked || busy}
-                    error={conflict ?? validationText(kindState.error?.message)}
-                  />
-                  <ObservationFields
-                    data={data}
-                    kind={kind}
-                    control={control}
-                    register={register}
-                    sectionRef={extraSection}
-                  />
-                  <ObservationLines
-                    sectionRef={linesSection}
-                    control={control}
-                    register={register}
-                    fields={fields}
-                    append={append}
-                    remove={removeLine}
-                    locked={locked}
-                  />
-                </fieldset>
-                <div className="actions" role="group" aria-label="Úpravy podkladu">
-                  <Button type="button" disabled={actionsDisabled} onClick={() => confirmDiscard(true)}>
-                    Zrušit
+            {doc &&
+              !locked &&
+              !session.id &&
+              origin?.type === "upload" &&
+              /\.(xml|ndjson|jsonl)$/i.test(origin.file.name) && (
+                <div className="inline">
+                  <Button disabled={dirty || busy} component={Link} to={root + "/task/imports?source=" + doc.id}>
+                    Připravit import
                   </Button>
-                  <LoaderButton loading={dirty && busy} disabled={actionsDisabled || !!conflict}>
-                    Uložit
-                  </LoaderButton>
                 </div>
-              </form>
-            )
-          )}
-        </Paper>
-        {doc && (
-          <Paper variant="outlined">
-            <Connections
-              key={kind}
-              desk={desk}
-              rows={records}
-              doc={doc}
-              kind={kind}
-              used={used}
-              locked={locked}
-              disabled={dirty || busy}
-            >
-              {used && (used.tasks.length > 0 || used.imports.length > 0 || used.changes.length > 0) && (
-                <References aria-label="Použití podkladu">
-                  {used.tasks.map((t) => (
-                    <Link key={t.id} to={root + "/task/" + t.id}>
-                      <Task /> {taskReference(t.number)}
-                    </Link>
-                  ))}
-                  {used.changes.map((c) => (
-                    <Link key={c.id} to={root + "/task/changes/" + c.id}>
-                      <HistoryIcon /> Potvrzená změna · {c.title}
-                    </Link>
-                  ))}
-                  {used.imports.map((name) => (
-                    <Link key={name} to={root + "/task/imports"}>
-                      <Import /> Import · {name}
-                    </Link>
-                  ))}
-                </References>
               )}
-            </Connections>
+            {generated && doc ? (
+              <Generated event={generated} doc={doc} />
+            ) : (
+              (doc || (item === "new" && !readonly)) && (
+                <form
+                  ref={form}
+                  onSubmit={(event) => {
+                    if (saveDisabled) return event.preventDefault();
+                    if (!remaining) return void submit(event);
+                    event.preventDefault();
+                    setAttempted(true);
+                    showDifference();
+                  }}
+                  aria-busy={recognizing}
+                  noValidate
+                >
+                  {fields.length > observationLineLimit && (
+                    <Alert severity="warning" sx={{ mb: 2 }}>Uložit lze nejvýše {observationLineLimit} položek. Odstraňte přebytečné řádky.</Alert>
+                  )}
+                  <fieldset className="stack body" disabled={locked || busy}>
+                    <DocumentTypeField
+                      review={review}
+                      field={kindField}
+                      disabled={locked || busy}
+                      error={conflict ?? validationText(kindState.error?.message)}
+                    />
+                    <ObservationFields
+                      review={review}
+                      data={data}
+                      kind={kind}
+                      control={control}
+                      register={register}
+                      sectionRef={extraSection}
+                    />
+                    <ObservationLines
+                      review={review}
+                      sectionRef={linesSection}
+                      control={control}
+                      register={register}
+                      fields={fields}
+                      append={append}
+                      remove={removeLine}
+                      locked={locked}
+                    />
+                  </fieldset>
+                  <div className="actions" role="group" aria-label="Úpravy podkladu">
+                    <Button type="button" disabled={actionsDisabled} onClick={() => confirmDiscard(true)}>
+                      Zrušit
+                    </Button>
+                    <LoaderButton loading={dirty && busy} disabled={saveDisabled}>
+                      Uložit
+                    </LoaderButton>
+                  </div>
+                </form>
+              )
+            )}
           </Paper>
         )}
         {doc && (
-          <Paper variant="outlined">
-            <EvidenceTimeline
-              doc={doc}
-              state={state}
-              records={records}
-              library={library}
-              scope={scope}
-              readonly={readonly}
-            />
-          </Paper>
+          <EvidenceTimeline
+            doc={doc}
+            state={state}
+            records={records}
+            library={library}
+            scope={scope}
+            readonly={readonly}
+          />
         )}
       </div>
+      {dialog && <RecognitionDialog {...dialog} />}
       {(discarding || blocker.state === "blocked") && (
         <Dialog open onClose={resume} aria-labelledby="discard-source-title">
           <DialogTitle id="discard-source-title">Zahodit neuložené změny?</DialogTitle>

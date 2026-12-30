@@ -1,12 +1,12 @@
 import { ChangeSet, type Effect, type Preview, type WorkState } from "../entity/work.js";
-import { processEvidence, remainingQuantity } from "./evidence.js";
+import { matchesEvidenceDirection, processEvidence, remainingQuantity } from "./evidence.js";
 import type { EvidenceDocument, EvidenceEntry, EvidenceState } from "../entity/evidence.js";
 import { Direction, DocumentKind } from "../entity/document.js";
 import type { Party } from "../entity/party.js";
-import { Dic, Ico } from "../entity/primitive.js";
 import { ContractError, requireFact, parseContract } from "../diagnostics.js";
 import { execute, type Command } from "./execute.js";
-import { documentRows, saveContact } from "./document.js";
+import { documentRows, pinDocumentLinks, saveContact } from "./document.js";
+import { pinNumberSeries } from "./numbering.js";
 import { law } from "../statutes/index.js";
 import type { Book } from "../entity/book.js";
 import { outstanding } from "./settle.js";
@@ -27,48 +27,22 @@ export function commandResult(book: Book, type: Command["type"]) {
 export function evidenceContext(book: Book) {
   return {
     ico: book.company.ico,
+    dic: book.company.dic,
     records: documentRows(book),
     invoices: [...book.invoices, ...(book.purchases ?? [])],
   };
 }
-// Restrict new financial records to the domestic profile. Unknown parties leave either
-// direction available. An observed VAT ID is compared as a VAT ID, never as an IČO.
 export function evidenceDirections(doc: EvidenceDocument, company: Book["company"], party?: Party): Direction[] {
   const { data } = doc;
-  const currency = data.currency?.trim().toUpperCase();
   if (
     doc.status === "archived" ||
+    doc.unresolved?.length ||
     doc.attachedTo ||
     doc.links.some((target) => target.type === "record") ||
-    !DocumentKind.safeParse(data.kind).success ||
-    (currency && currency !== "CZK" && currency !== "KČ")
+    !DocumentKind.safeParse(data.kind).success
   )
     return [];
-  function matches(own: boolean, ico?: string, vatId?: string) {
-    const expected = own ? company : party;
-    if (
-      ico &&
-      (!Ico.safeParse(ico).success || (ico === company.ico) !== own || (expected?.ico && expected.ico !== ico))
-    )
-      return false;
-    if (!vatId) return true;
-    const dic = Dic.safeParse(vatId);
-    return (
-      dic.success &&
-      (!company.dic || (dic.data === company.dic) === own) &&
-      (!expected?.dic || dic.data === expected.dic)
-    );
-  }
-  return Direction.options.filter((direction) => {
-    const issued = direction === "issued";
-    return (
-      !(issued && (data.kind === "receipt" || data.kind === "other")) &&
-      matches(issued, data.seller, data.sellerVatId) &&
-      matches(issued, data.issuer, data.issuerVatId) &&
-      matches(!issued, data.buyer, data.buyerVatId) &&
-      matches(!issued, data.recipient, data.recipientVatId)
-    );
-  });
+  return Direction.options.filter((direction) => matchesEvidenceDirection(data, company, direction, party));
 }
 export function evidenceEffect(state: EvidenceState, after: EvidenceState, entry: EvidenceEntry): Effect {
   const { action: a, id } = entry;
@@ -108,7 +82,7 @@ export const simulate = {
     const effects: Effect[] = [];
     const sources = change.sources.map((id) => {
       const doc = evidence.documents.find((d) => d.id === id);
-      requireFact(doc, "document-link");
+      requireFact(doc && doc.status !== "archived", "document-link");
       return doc;
     });
     const records: { id: string; command: Command; result: ReturnType<typeof commandResult> }[] = [];
@@ -145,11 +119,10 @@ export const simulate = {
           const invoice = book.invoices.find((i) => i.id === result.invoiceId)!;
           inputs = { outstanding: outstanding(book, invoice) };
         } else {
+          if (initial.series) pinNumberSeries(book, initial.series, c, result);
           const party = "party" in result ? result.party : "buyer" in result ? result.buyer : result.supplier;
-          if (party.contactId) {
-            inputs = contacts.find((p) => p.id === party.contactId);
-            requireFact(inputs, "document-link");
-          }
+          const direction = "direction" in result ? result.direction : "buyer" in result ? "issued" : "received";
+          inputs = pinDocumentLinks(party, direction, result, contacts, initial.bankAccounts ?? []);
         }
         effects.push({ operation: id, kind: c.type, target: result.id, before: null, after: result, inputs });
         records.push({ id, command: c, result });
@@ -162,6 +135,9 @@ export const simulate = {
           // Check the ordinary link first so a pending scan reports its processing lock.
           const target = { type: "record", id: result.id } as const;
           applyEvidence({ id, actor, at, action: { type: "link", document: c.evidenceId, target } }, context);
+          // Both immediate saves and task proposals must use a reviewed source.
+          // A correction resets this state. Reviewing the transcription never posts anything.
+          requireFact(doc?.status === "reviewed", "evidence-review-required", "evidenceId");
           requireFact(
             doc && row && evidenceDirections(doc, book.company, row.party).includes(row.direction),
             "document-link",
@@ -181,7 +157,7 @@ export const simulate = {
     }
     const preview: Preview = { sources, effects };
     return {
-      state: { book, contacts, evidence },
+      state: { book, contacts, evidence, bankAccounts: initial.bankAccounts, series: initial.series },
       preview,
       records,
       entries: evidence.history.slice(initial.evidence.history.length),

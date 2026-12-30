@@ -1,7 +1,5 @@
 import { memo, useEffect, useState } from "react";
 import { Button } from "@mui/material";
-import Arrow from "@mui/icons-material/ArrowForward";
-import LawIcon from "@mui/icons-material/GavelOutlined";
 import Check from "@mui/icons-material/CheckCircleRounded";
 import { Link } from "react-router";
 import { api } from "./state.js";
@@ -35,20 +33,6 @@ export const Footer = memo(function Footer() {
     </LaunchFooter>
   );
 });
-export const CatalogLink = memo(function CatalogLink() {
-  return (
-    <Button
-      startIcon={<LawIcon />}
-      data-action="laws"
-      component={Link}
-      to="/laws"
-      aria-label="Katalog předpisů"
-      title="Katalog předpisů"
-    >
-      Katalog předpisů
-    </Button>
-  );
-});
 
 const count = new Intl.NumberFormat("cs-CZ");
 
@@ -67,7 +51,7 @@ function LiveStats() {
       {isError && <small>{stats ? "Aktualizace se nezdařila" : "Statistiky nejsou dostupné"}</small>}
       <dl>
         <div>
-          <dt title="Uživatelé, kteří vystavili nebo přijali fakturu">Aktivní uživatelé</dt>
+          <dt title="Uživatelé, kteří se letos alespoň jednou přihlásili">Aktivní uživatelé</dt>
           <dd>{stats ? count.format(stats.users) : "—"}</dd>
         </div>
         <div>
@@ -102,12 +86,9 @@ export const Launcher = memo(function Launcher() {
       <Launch id="uvod" tabIndex={-1} className="cover" aria-label="Open Accounting">
         <LaunchHeader>
           <Brand />
-          <nav className="quick-links" aria-label="Hlavní navigace">
-            <CatalogLink />
-            <Button data-action="sign-in" variant="outlined" component={Link} to="/sign-in">
-              Přihlásit se
-            </Button>
-          </nav>
+          <Button data-action="sign-in" variant="outlined" component={Link} to="/sign-in">
+            Přihlásit se
+          </Button>
         </LaunchHeader>
         <Welcome className="welcome">
           <div className="intro">
@@ -116,14 +97,7 @@ export const Launcher = memo(function Launcher() {
             </h1>
             <p>Moderní řešení pro OSVČ i velké firmy, které je zcela otevřené, kompletní a programovatelné</p>
             <LaunchActions>
-              <Button
-                size="large"
-                data-action="sign-up"
-                variant="contained"
-                endIcon={<Arrow />}
-                component={Link}
-                to="/sign-up"
-              >
+              <Button size="large" data-action="sign-up" variant="contained" component={Link} to="/sign-up">
                 Vytvořit účet
               </Button>
               <Button

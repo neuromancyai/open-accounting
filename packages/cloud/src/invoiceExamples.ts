@@ -1,6 +1,4 @@
-import { issue, profile, type Invoice } from "@open-accounting/ontology";
-import type { InvoiceExample } from "@open-accounting/cloud";
-import { decimal } from "./Forms.js";
+import { issue, profile, type Company, type Invoice, type Sale } from "@open-accounting/ontology";
 
 export const examples = {
   standard: "Faktura s DPH · 21 %",
@@ -51,11 +49,10 @@ export function sampleData(id: ExampleId): SampleData {
     items,
   };
 }
-// The same disposable input drives the built-in layout and the server-side Handlebars render.
-export function exampleInvoice(data: SampleData): { example: InvoiceExample; invoice: Invoice } {
+export function exampleInvoice(data: SampleData): Invoice {
   const rate = data.rate === "none" ? null : data.rate === "12" ? 12 : 21;
   const year = profile.from.slice(0, 4);
-  const example: InvoiceExample = {
+  const example: { issuer: Company; sale: Sale } = {
     issuer: {
       kind: "company",
       name: data.issuer,
@@ -63,7 +60,11 @@ export function exampleInvoice(data: SampleData): { example: InvoiceExample; inv
       ico: "11111111",
       dic: rate ? "CZ11111111" : "",
       registry: { type: "commercial", court: "KS Brno", section: "C", entry: "12345" },
-      periods: [{ from: profile.from, regime: "accounting", vatStatus: rate ? "payer" : "non-payer" }],
+      periods: [{
+        from: null,
+        regime: "accounting",
+        ...(rate ? { vatStatus: "payer", vatFilingPeriod: "monthly" } : { vatStatus: "non-payer" }),
+      }],
     },
     sale: {
       number: data.number,
@@ -72,15 +73,16 @@ export function exampleInvoice(data: SampleData): { example: InvoiceExample; inv
       dueOn: year + "-03-24",
       buyer: { name: data.buyer, seat: data.seat, ico: "22222222", dic: "CZ22222222" },
       variableSymbol: data.variableSymbol,
+      paymentMethod: "transfer",
       bankAccount: data.bankAccount.trim() || undefined,
       rate,
       items: data.items.map((item) => ({
         kind: "service",
         description: item.description,
         quantity: Number(item.quantity),
-        unitNet: decimal(item.price),
+        unitNet: item.price.replace(/\s/g, "").replace(",", "."),
       })),
     },
   };
-  return { example, invoice: issue.run({ company: example.issuer, invoices: [], receipts: [] }, example.sale) };
+  return issue.run({ company: example.issuer, invoices: [], receipts: [] }, example.sale);
 }

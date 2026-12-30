@@ -8,6 +8,10 @@ export function minor(value: string): bigint {
   return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0"));
 }
 
+export function signedMinor(value: string): bigint {
+  return value.startsWith("-") ? -minor(value.slice(1)) : minor(value);
+}
+
 export function czk(value: bigint): string {
   requireFact(value >= 0n, "negative-czk");
   return `${value / 100n}.${String(value % 100n).padStart(2, "0")}`;

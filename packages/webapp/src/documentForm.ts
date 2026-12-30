@@ -4,7 +4,10 @@ import {
   type Direction,
   type DocumentKind,
   type DocumentRow,
+  type EvidenceKind,
+  type InvoiceRate,
   type Observation,
+  type PaymentMethod,
   type Register,
   type Sale,
   Amount,
@@ -20,6 +23,7 @@ import {
   minor,
   purchaseNet,
   issue,
+  invoiceTaxBreakdown,
   receive,
   recordAdvance,
   recordDocument,
@@ -27,7 +31,23 @@ import {
 import { decimal, value } from "./Forms.js";
 import { agendaPath, documentPath } from "./paths.js";
 import { money } from "./display.js";
-export const kinds: Record<DocumentKind, string> = {
+export const paymentMethods: Record<PaymentMethod, string> = {
+  transfer: "Bankovní převod",
+  cash: "Hotově",
+  card: "Kartou",
+  other: "Jiná forma úhrady",
+};
+export const invoiceKinds = ["invoice", "advance", "advance-tax", "final", "correction"] as const satisfies readonly DocumentKind[];
+export type InvoiceKind = (typeof invoiceKinds)[number];
+export function isInvoiceKind(kind: string | null | undefined): kind is InvoiceKind {
+  return invoiceKinds.some((value) => value === kind);
+}
+
+export const kinds: Record<EvidenceKind, string> = {
+  unknown: "Typ neurčen",
+  order: "Objednávka",
+  "order-confirmation": "Potvrzení objednávky",
+  "delivery-note": "Dodací list",
   invoice: "Faktura",
   advance: "Zálohová faktura",
   "advance-tax": "Daňový doklad k přijaté platbě",
@@ -62,10 +82,13 @@ export function documentDefaults(data: Observation, direction: Direction) {
   };
   const lines = data.lines?.map((row) => ({
     description: row.description,
+    productCode: row.productCode,
+    unit: row.unit,
+    rate: Rate.safeParse(integer(row.rate?.trim().replace(/%$/, ""))).data,
     quantity: SaleItem.shape.quantity.safeParse(integer(row.quantity)).data,
     unitNet: price(row.unitNet),
   }));
-  const rates = new Set(data.lines?.map((row) => integer(row.rate?.trim().replace(/%$/, ""))));
+  const rates = new Set(lines?.map((row) => row.rate));
   return {
     name: received ? data.sellerName : data.buyerName,
     ico: Ico.safeParse(received ? data.seller || data.issuer : data.buyer || data.recipient).data,
@@ -80,17 +103,48 @@ export function documentDefaults(data: Observation, direction: Direction) {
     amount: price(data.amount),
     description: lines?.length === 1 ? lines[0].description : undefined,
     lines,
-    rate: rates.size === 1 ? Rate.safeParse([...rates][0]).data : undefined,
+    rate: rates.has(12) && rates.has(21) ? "mixed" as const : rates.size === 1 ? lines?.[0]?.rate : undefined,
   };
+}
+
+export function invoiceItems(f: FormData, pricedOnly = false) {
+  const units = f.getAll("unitNet");
+  const quantities = f.getAll("quantity");
+  const codes = f.getAll("productCode");
+  const measures = f.getAll("unit");
+  const types = f.getAll("kind");
+  const rates = f.getAll("lineRate");
+  const descriptions = f.getAll("description");
+  // Select row indices once so every column stays aligned when pricing an incomplete table.
+  const indices = descriptions.map((_, i) => i).filter((i) => !pricedOnly || String(units[i] ?? "").trim());
+  const mode = value(f, "rate");
+  const single = mode && mode !== "none" ? Number(mode) as Rate : null;
+  const rowRates = new Set(indices.map((i) => Number(rates[i]) as Rate));
+  const rate: InvoiceRate = mode !== "mixed" ? single : rowRates.size === 1 ? Number(rates[indices[0]]) as Rate : "mixed";
+  const lines = indices.map((i) => ({
+    description: String(descriptions[i]).trim(),
+    productCode: String(codes[i] ?? "").trim() || undefined,
+    unit: String(measures[i] ?? "").trim() || undefined,
+    ...(rate === "mixed" && { rate: Number(rates[i]) as Rate }),
+    quantity: Number(quantities[i]),
+    unitNet: decimal(String(units[i])),
+  }));
+  const items = lines.map((line, i) => ({
+    ...line, kind: types[indices[i]] === "goods" ? "goods" as const : "service" as const,
+  }));
+  return { rate, lines, items };
 }
 
 export function readDocument(f: FormData, kind: DocumentKind, direction: Direction): DocumentCommand {
   const get = (key: string) => value(f, key);
   const common = {
     number: get("number"),
+    numberSeriesId: get("numberSeriesId") || undefined,
+    numberSeriesVersion: Number(get("numberSeriesVersion")) || undefined,
     issuedOn: get("issuedOn"),
     variableSymbol: get("variableSymbol"),
     bankAccount: get("bankAccount") || undefined,
+    bankAccountId: get("bankAccountId") || undefined,
   };
   const party = {
     name: get("name"),
@@ -98,6 +152,7 @@ export function readDocument(f: FormData, kind: DocumentKind, direction: Directi
     ico: get("ico") || undefined,
     dic: get("dic"),
     contactId: get("contactId") || undefined,
+    contactRevision: Number(get("contactRevision")) || undefined,
   };
   const incoming = { document: get("document"), receivedOn: get("receivedOn") };
   const dueOn = get("dueOn"),
@@ -105,20 +160,16 @@ export function readDocument(f: FormData, kind: DocumentKind, direction: Directi
     amount = decimal(get("amount"));
   const rate = Number(get("rate")) as Rate;
   if (kind === "invoice") {
+    const { rate: invoiceRate, lines, items } = invoiceItems(f);
     const header = {
       ...common,
       dueOn,
       suppliedOn: get("suppliedOn"),
-      rate: get("rate") && get("rate") !== "none" ? rate : null,
+      accountingDate: get("accountingDate") || undefined,
+      paymentMethod: (get("paymentMethod") || undefined) as PaymentMethod | undefined,
+      note: get("note") || undefined,
+      rate: invoiceRate,
     };
-    const units = f.getAll("unitNet"),
-      quantities = f.getAll("quantity"),
-      types = f.getAll("kind");
-    const lines = f.getAll("description").map((s, i) => ({
-      description: String(s).trim(),
-      quantity: Number(quantities[i]),
-      unitNet: decimal(String(units[i])),
-    }));
     if (direction === "received")
       return {
         type: "receive",
@@ -130,7 +181,7 @@ export function readDocument(f: FormData, kind: DocumentKind, direction: Directi
         ...header,
         buyer: party,
         precision: get("precision") as Sale["precision"],
-        items: lines.map((l, i) => ({ ...l, kind: types[i] === "goods" ? "goods" : "service" })),
+        items,
       },
     };
   }
@@ -165,19 +216,18 @@ export function readDocument(f: FormData, kind: DocumentKind, direction: Directi
 }
 export function previewDocument(book: Book, c: DocumentCommand) {
   const total = (s: string) => "Celkem " + money(s) + " Kč";
-  if (c.type === "advance") return total(recordAdvance.run(book, c.data).amount);
+  if (c.type === "advance") return { label: total(recordAdvance.run(book, c.data).amount) };
   if (c.type === "document") {
     const d = recordDocument.run(book, c.data);
-    return (
+    return { label:
       (d.difference ? "Základ " + money(d.difference.base) + " Kč · DPH " + money(d.difference.vat) + " Kč · " : "") +
-      total(d.total)
-    );
+      total(d.total) };
   }
   const result = c.type === "issue" ? issue.run(book, c.data) : receive.run(book, c.data);
   const { tax } = result;
-  return (
-    (tax.rate === null ? "Bez DPH" : "Základ " + money(tax.net) + " Kč · DPH " + money(tax.vat) + " Kč") +
-    " · " +
-    total("claim" in result ? result.claim.original : tax.gross)
+  const amount = "claim" in result ? result.claim.original : tax.gross;
+  const summary = invoiceTaxBreakdown(result).map((t) =>
+    t.rate === null ? "Bez DPH" : "Základ " + money(t.net) + " Kč · DPH " + t.rate + " % · " + money(t.vat) + " Kč",
   );
+  return { label: summary.join("\n") + " · " + total(amount), amount };
 }

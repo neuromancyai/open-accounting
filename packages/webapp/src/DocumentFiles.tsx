@@ -1,15 +1,18 @@
 import { useWork } from "./WorkSession.js";
-import { useState, type ChangeEvent } from "react";
-import { Alert, Button, LinearProgress, TextField } from "@mui/material";
+import { useEffect, useId, useRef, useState } from "react";
+import { Alert, Button, LinearProgress } from "@mui/material";
 import { styled } from "@mui/material/styles";
 import AttachFile from "@mui/icons-material/AttachFile";
-import FileUpload from "@mui/icons-material/FileUploadOutlined";
+import UploadIcon from "@mui/icons-material/CloudUploadOutlined";
 import Download from "@mui/icons-material/FileDownloadOutlined";
 import { useOutletContext } from "react-router";
 import type { Context } from "./Workspace.js";
-import type { FileInfo, Upload, InvoiceExample } from "@open-accounting/cloud";
+import type { FileInfo, Upload } from "@open-accounting/cloud";
+import type { Invoice } from "@open-accounting/ontology";
+import { isBuiltin } from "@open-accounting/render/themes";
 import { api, useAppDispatch, type Scope } from "./state.js";
 import { errorText } from "./messages.js";
+import { DropZone, useFileDrop } from "./FileDropZone.js";
 
 const Wrap = styled("div")({
   display: "flex",
@@ -111,7 +114,7 @@ export async function openEvidenceFile(scope: Scope, file: FileRef) {
     throw error;
   }
 }
-function saveBlob(data: Blob, name: string) {
+export function saveBlob(data: Blob, name: string) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(data);
   link.download = name;
@@ -130,11 +133,15 @@ export function FilePicker({
   busy?: boolean;
 }) {
   const [error, setError] = useState("");
+  const input = useRef<HTMLInputElement>(null);
   const limit = template ? 2 : 5;
-  const choose = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  const choose = (files: File[]) => {
+    const [file] = files;
+    if (!file || busy) return;
+    if (files.length > 1) {
+      setError("Vyberte jen jeden soubor ZIP");
+      return;
+    }
     if (file.size > limit * 1024 * 1024 || !file.name.toLowerCase().endsWith(template ? ".zip" : ".pdf")) {
       setError("Vyberte " + (template ? "ZIP" : "PDF") + " do " + limit + " MB");
       return;
@@ -142,39 +149,47 @@ export function FilePicker({
     setError("");
     pick(file);
   };
+  const { dragging, handlers } = useFileDrop(template && !busy, choose);
+  const browse = () => input.current?.click();
   return (
     <>
-      <Button
-        variant="outlined"
-        size="small"
-        component="label"
+      {template ? (
+        <DropZone type="button" className="template-drop" disabled={busy} data-dragging={dragging}
+          aria-label={label} onClick={browse} {...handlers}>
+          <UploadIcon />
+          <strong>{label}</strong>
+          <span>nebo sem přetáhněte ZIP</span>
+        </DropZone>
+      ) : (
+        <Button type="button" variant="outlined" size="small" disabled={busy} startIcon={<AttachFile />} onClick={browse}>
+          {label}
+        </Button>
+      )}
+      <input
+        ref={input}
+        type="file"
+        hidden
         disabled={busy}
-        startIcon={template ? <FileUpload /> : <AttachFile />}
-      >
-        {label}
-        <input
-          type="file"
-          hidden
-          accept={template ? ".zip,application/zip" : ".pdf,application/pdf"}
-          onChange={choose}
-        />
-      </Button>
+        accept={template ? ".zip,application/zip" : ".pdf,application/pdf"}
+        onChange={(event) => {
+          choose(Array.from(event.currentTarget.files ?? []));
+          event.currentTarget.value = "";
+        }}
+      />
       {error && <Alert severity="error">{error}</Alert>}
     </>
   );
 }
 export function Files({
   source,
-  selected,
   onUploaded,
 }: {
   source: string | null;
-  selected?: string;
   onUploaded?: (id: string) => void;
 }) {
   const { scope, workspace } = useOutletContext<Context>();
   const session = useWork();
-  const files = workspace.files.filter((f) => f.source === source);
+  const files = source === null ? [] : workspace.files.filter((f) => f.source === source);
   const dispatch = useAppDispatch();
   const [upload] = api.useUploadMutation({ selectFromResult: () => ({}) });
   const [message, setMessage] = useState("");
@@ -195,97 +210,75 @@ export function Files({
   const template = source === null;
   return (
     <Wrap>
-      {template && (
-        <Button component="a" href="/api/templates/example.zip" startIcon={<Download />}>
-          Stáhnout vzor ZIP
-        </Button>
-      )}
       {!session.id && workspace.role !== "reader" && (
         <FilePicker
           template={template}
           busy={busy}
           pick={save}
-          label={template ? "Nahrát šablonu ZIP" : "Připojit PDF"}
+          label={template ? "Nahrát šablonu" : "Připojit PDF"}
         />
       )}
       {busy && <LinearProgress />}
-      {files
-        .filter((f) => !template || f.id === selected)
-        .map((f) => (
-          <Button
-            key={f.id}
-            title={f.name}
-            startIcon={<Download />}
-            onClick={() => void download(scope, f).catch(() => setMessage("Soubor se nepodařilo stáhnout"))}
-          >
-            <span className="file-name">{f.name}</span>
-          </Button>
-        ))}
+      {files.map((f) => (
+        <Button
+          key={f.id}
+          title={f.name}
+          startIcon={<Download />}
+          onClick={() => void download(scope, f).catch(() => setMessage("Soubor se nepodařilo stáhnout"))}
+        >
+          <span className="file-name">{f.name}</span>
+        </Button>
+      ))}
       {message && <Alert severity="error">{message}</Alert>}
     </Wrap>
   );
 }
-export function TemplateSelect({ value, choose }: { value: string; choose: (id: string) => void }) {
-  const { workspace } = useOutletContext<Context>();
-  const templates = workspace.files.filter((f) => f.source === null);
-  if (!templates.length) return null;
-  return (
-    <TextField
-      select
-      label="Šablona faktury"
-      value={value}
-      onChange={(e) => choose(e.target.value)}
-      slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
-    >
-      <option value="">Vestavěná šablona</option>
-      {templates.map((t) => (
-        <option key={t.id} value={t.id}>
-          {t.name}
-        </option>
-      ))}
-    </TextField>
-  );
+
+export function templateUrl(scope: Scope, templateId: string, resource: "preview.html" | "preview.pdf" | "download.zip") {
+  return `/api/companies/${encodeURIComponent(scope.company)}/templates/${encodeURIComponent(templateId)}/${resource}`;
 }
-const Frame = styled("iframe")({ width: "100%", height: "68vh", border: 0, background: "#fff" });
-export function TemplatePreview({
-  id,
-  invoice,
-  previewOnly = false,
-}: {
-  id: string;
-  invoice: string | InvoiceExample;
-  previewOnly?: boolean;
+
+const Preview = styled("div")({
+  position: "relative",
+  "& .MuiLinearProgress-root": { position: "absolute", inset: "0 0 auto" },
+});
+const Frame = styled("iframe")({ display: "block", width: "100%", height: "68vh", border: 0, background: "#fff" });
+export function TemplatePreview({ invoice, template, remaining, draft, debounce = false }: {
+  invoice: Invoice;
+  template: string;
+  remaining?: string;
+  draft?: boolean;
+  debounce?: boolean;
 }) {
   const { scope } = useOutletContext<Context>();
-  const { currentData: current, data, error } = api.useRenderTemplateQuery({ scope, template: id, invoice });
-  // Only edits to a sample keep its preceding frame while the next render is in flight.
-  const currentData = typeof invoice === "string" ? current : data;
-  if (error) return <Alert severity="error">{errorText(error)}</Alert>;
-  if (!currentData) return <LinearProgress />;
-  const page = (nonce: string) => {
-    const meta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'">`;
-    return `<!doctype html><html lang="cs"><head><meta charset="UTF-8">${meta}<meta name="viewport" content="width=device-width, initial-scale=1"><title>Faktura</title><style nonce="${nonce}">${currentData.css}</style></head><body>${currentData.body}</body></html>`;
-  };
-  const save = () => {
-    const contents = new Blob([page(crypto.randomUUID())], { type: "text/html;charset=utf-8" });
-    if (typeof invoice !== "string") return;
-    saveBlob(contents, invoice.replace(/[^\p{L}\p{N}._-]/gu, "-") + ".html");
-  };
+  const name = "preview-" + useId();
+  const form = useRef<HTMLFormElement>(null);
+  const [loading, setLoading] = useState(false);
+  const url = templateUrl(scope, template, "preview.html");
+  const data = JSON.stringify({ invoice, remaining, draft });
+
+  // Debounce edits to the gallery sample, but load saved invoices immediately.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setLoading(true);
+      form.current?.submit();
+    }, debounce ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [url, data, debounce]);
   return (
-    <>
-      {!previewOnly && typeof invoice === "string" && (
-        <Button startIcon={<Download />} data-action="download-html" onClick={save}>
-          Stáhnout HTML
-        </Button>
-      )}
+    <Preview aria-busy={loading}>
+      {loading && <LinearProgress aria-label="Příprava náhledu" />}
       <Frame
-        title="Vlastní šablona"
-        aria-busy={!current}
-        data-preview={previewOnly || undefined}
-        sandbox=""
+        name={name}
+        data-layout={isBuiltin(template) ? template : undefined}
+        title={isBuiltin(template) ? "Náhled faktury" : "Vlastní šablona"}
+        sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        srcDoc={page(document.querySelector<HTMLMetaElement>('meta[name="style-nonce"]')!.content)}
+        onLoad={() => setLoading(false)}
       />
-    </>
+      <form ref={form} hidden method="post" acceptCharset="UTF-8" target={name} action={url}>
+        <input type="hidden" name="data" value={data} />
+      </form>
+    </Preview>
   );
 }

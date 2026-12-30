@@ -4,6 +4,7 @@ import { processEvidence, registerEvent } from "./operation/evidence.js";
 import type { Artifact, EvidenceDocument, Activity, BusinessLine } from "./entity/evidence.js";
 import type { RecognitionClassification, RecognitionData } from "./entity/recognition.js";
 import type { Contact } from "./entity/party.js";
+import type { RegisteredBankAccount } from "./entity/bankAccount.js";
 import type { PurchaseLine } from "./entity/invoice.js";
 import { recordDocument, saveContact } from "./operation/document.js";
 import { advanceTaxPoint, finalAdvanceBase } from "./statutes/2004-235.js";
@@ -134,7 +135,7 @@ const definitions = {
   [identifySubject.id]: "Identita ekonomického subjektu",
   [openBusiness.id]: "Založení evidence subjektu",
   [businessPeriods.id]: "Období evidence a vztah k DPH",
-  [updateVatHistory.id]: "Změny vztahu k DPH v průběhu roku",
+  [updateVatHistory.id]: "Změny vztahu k DPH a zdaňovacího období v průběhu roku",
   [completeDeclaration.id]: "Doplnění údajů o evidenci",
   [registerCompany.id]: "Údaje subjektu v účetních záznamech",
   [journalEntryBalance.id]: "Rovnost stran účetního zápisu",
@@ -200,6 +201,7 @@ type Entities = {
   activity: Activity;
   businessLine: BusinessLine;
   contact: Contact;
+  bankAccount: RegisteredBankAccount;
   purchaseLine: PurchaseLine;
   supporting: NonNullable<Book["supporting"]>[number];
   advanceTax: Extract<Entities["supporting"], { kind: "advance-tax" }>;
@@ -249,6 +251,11 @@ export const ontology = {
     ["activity", "lines", "1..*", "businessLine"],
     ["businessLine", "from", "0..1", "businessLine"],
     ["party", "contactId", "0..1", "contact"],
+    ["contact", "bankAccounts", "0..*", "bankAccount"],
+    ["invoice", "bankAccountId", "0..1", "bankAccount"],
+    ["purchase", "bankAccountId", "0..1", "bankAccount"],
+    ["advance", "bankAccountId", "0..1", "bankAccount"],
+    ["supporting", "bankAccountId", "0..1", "bankAccount"],
     ["purchase", "lines", "0..*", "purchaseLine"],
     ["advanceTax", "originalId", "1", "advance"],
     ["final", "advanceIds", "1..*", "advanceTax"],

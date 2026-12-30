@@ -1,6 +1,6 @@
 import { runImport } from "./imports.js";
 import { prepareRecognition, runRecognition } from "./recognition.js";
-import { createRecognizer } from "./recognizer.js";
+import { createRecognizer } from "@open-accounting/intelligence";
 import { connect } from "./db.js";
 import { createApp } from "./index.js";
 import { mailTransport } from "./mail.js";

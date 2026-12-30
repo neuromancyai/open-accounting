@@ -69,12 +69,12 @@ test("simultaneous field and VAT history issues have stable public paths and ide
     ["/ico", "cz.ico.format"],
   ]);
   assert.ok(problems.every((p) => p.ruleId === identifySubject.id));
-  const first = { from: profile.from, regime: "accounting", vatStatus: "non-payer" };
+  const first = { from: null, regime: "accounting", vatStatus: "non-payer" };
   const history = openBusiness.schema.safeParse({
     ...identity,
     ico: "11111111",
     dic: "",
-    periods: [first, { ...first, vatStatus: "payer" }],
+    periods: [first, { ...first, vatStatus: "payer", vatFilingPeriod: "monthly" }],
   });
   assert.ok(!history.success);
   assert.deepEqual(diagnostics(history.error), [

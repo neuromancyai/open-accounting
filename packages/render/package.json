@@ -1,0 +1,23 @@
+{
+  "name": "@open-accounting/render",
+  "version": "0.2.0",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./dist/src/index.js",
+    "./themes": "./dist/src/themes.js",
+    "./pdf": "./dist/src/pdf.js"
+  },
+  "dependencies": {
+    "@open-accounting/ontology": "0.2.0",
+    "fflate": "0.8.4",
+    "handlebars": "4.7.10",
+    "playwright-core": "1.66.1",
+    "sanitize-html": "2.19.0",
+    "yauzl": "3.4.0"
+  },
+  "devDependencies": {
+    "@types/sanitize-html": "2.16.2",
+    "@types/yauzl": "3.4.0"
+  }
+}

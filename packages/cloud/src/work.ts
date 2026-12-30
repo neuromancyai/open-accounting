@@ -1,4 +1,5 @@
 import { taskChange } from "./tasks.js";
+import { checkNewContact, checkNewRegistries } from "./contactRegistry.js";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -14,12 +15,14 @@ import {
 import {
   workspace,
   readEvidence,
+  removedEvidence,
   lock,
   check,
   HttpError,
   Membership,
   User,
   ContactRow,
+  storedContact,
   RecordRow,
   EvidenceRow,
   type EM,
@@ -27,6 +30,7 @@ import {
 } from "./db.js";
 import {
   AgentRow,
+  JobRow,
   TaskRow,
   WorkRow,
   WorkLog,
@@ -85,14 +89,19 @@ export async function listWork(em: EM, account: Account, subject: string, query:
 type Trial = ReturnType<typeof simulate.run>;
 type Writes = Pick<Trial, "preview" | "entries" | "records">;
 function trial(ws: Workspace, evidence: EvidenceState, change: ChangeSet, actor: Actor) {
-  return simulate.run({ book: ws.book, contacts: ws.contacts, evidence }, change, actor.user, Date.now());
+  return simulate.run(
+    { book: ws.book, contacts: ws.contacts, bankAccounts: ws.documents.bankAccounts, series: ws.documents.series, evidence },
+    change,
+    actor.user,
+    Date.now(),
+  );
 }
 export function persistTrial(tx: EM, user: string, subject: string, result: Writes) {
   for (const op of result.preview.effects) {
     if (op.kind !== "contact") continue;
     const { id, ...details } = op.after as Workspace["contacts"][number];
-    if (op.before) tx.getReference(ContactRow, id).details = details;
-    else tx.create(ContactRow, { subject, id, details });
+    if (op.before) tx.getReference(ContactRow, id).details = storedContact(details).details;
+    else tx.create(ContactRow, { subject, id, ...storedContact(details) });
   }
   for (const entry of result.entries)
     tx.create(EvidenceRow, { user, subject, request: entry.id, created: entry.at, action: entry.action });
@@ -113,17 +122,24 @@ function isOpen(row: Pick<Work, "phase">) {
 async function detail(em: EM, row: Work, ws?: Workspace, result?: Trial): Promise<WorkDetail> {
   const revisions = await em.find(WorkLog, { subject: row.subject, work: row.work }, { orderBy: { revision: "desc" } });
   const response: WorkDetail = { work: version(row), history: revisions.map(header) };
+  if (row.snapshot.job) {
+    const job = await em.findOne(JobRow, { subject: row.subject, id: row.snapshot.job });
+    if (job?.file && (await removedEvidence(em, row.subject)).files.has(job.file)) response.sourceRemoved = true;
+  }
   if (ws && isOpen(row)) {
     try {
       const predicted =
         result ?? trial(ws, await readEvidence(em, row.subject, ws.book), row.snapshot.change, row.actor);
       response.preview = predicted.preview;
       response.changed = !same(predicted.preview, row.snapshot.preview);
-      if (!response.changed)
+      if (!response.changed) {
+        const { book, contacts, evidence } = predicted.state;
+        const files = ws.files.filter((file) => !file.source || file.attachmentOnly || evidence.artifacts.some((f) => f.id === file.id));
         response.projection = {
-          workspace: { ...ws, book: predicted.state.book, contacts: predicted.state.contacts },
-          evidence: predicted.state.evidence,
+          workspace: { ...ws, book, contacts, files },
+          evidence,
         };
+      }
     } catch (e) {
       if (!(e instanceof ContractError)) throw e;
       response.issues = e.issues;
@@ -165,6 +181,7 @@ export function changeWork(em: EM, user: Account, subject: string, raw: unknown)
         );
         return detail(tx, prior, ws);
       }
+      await checkNewRegistries(tx, data.change.operations);
       const result = trial(ws, await readEvidence(tx, subject, ws.book), data.change, actor);
       const row = saveRevision(tx, subject, data.id, actor, "draft", {
         author: actor,
@@ -209,6 +226,8 @@ export function changeWork(em: EM, user: Account, subject: string, raw: unknown)
     if (data.type === "commit" || data.type === "submit") check(change.operations.length, 422, "empty-work");
     if (data.type === "append")
       check(same(snapshot.preview, trial(ws, evidence, snapshot.change, actor).preview), 409, "stale-work");
+    if (data.type === "append" || data.type === "replace")
+      await checkNewRegistries(tx, change.operations);
     const result = trial(ws, evidence, change, actor);
     const current = same(snapshot.preview, result.preview);
     if (data.type === "commit" || data.type === "submit") check(current, 409, "stale-work");
@@ -230,8 +249,11 @@ export function changeWork(em: EM, user: Account, subject: string, raw: unknown)
 }
 async function persist(tx: EM, user: string, subject: string, result: Writes) {
   // Load existing contacts under the same subject lock before updating them.
-  for (const effect of result.preview.effects)
-    if (effect.kind === "contact" && effect.before) await tx.findOne(ContactRow, { id: effect.target, subject });
+  for (const effect of result.preview.effects) {
+    if (effect.kind !== "contact") continue;
+    if (effect.before) await tx.findOne(ContactRow, { id: effect.target, subject });
+    else await checkNewContact(tx, effect.after as Workspace["contacts"][number]);
+  }
   persistTrial(tx, user, subject, result);
 }
 
@@ -406,6 +428,7 @@ export function agentWork(em: EM, subject: string, token: string | null, input: 
       check(task && !task.closed && task.data.deletedAt === undefined, 409, "task-closed");
       if (data.taskRevision !== undefined) check(data.taskRevision === task.data.revision, 409, "stale-task");
     }
+    await checkNewRegistries(tx, data.change.operations);
     const result = trial(ws, await readEvidence(tx, subject, ws.book), data.change, actor);
     const snapshot: WorkSnapshot = {
       author: actor,

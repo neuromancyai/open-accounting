@@ -1,6 +1,7 @@
 export * from "./catalog.js";
 export * from "./entity/primitive.js";
 export * from "./entity/party.js";
+export * from "./entity/bankAccount.js";
 export * from "./entity/money.js";
 export * from "./entity/subject.js";
 export * from "./entity/journal.js";
@@ -9,6 +10,7 @@ export * from "./entity/payment.js";
 export * from "./entity/book.js";
 export * from "./operation/subject.js";
 export * from "./operation/issue.js";
+export { invoiceTaxBreakdown } from "./operation/invoiceTax.js";
 export * from "./operation/post.js";
 export * from "./operation/settle.js";
 export * from "./operation/receive.js";

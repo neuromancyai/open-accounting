@@ -99,18 +99,20 @@ export const Dashboard = memo(function Dashboard({
       <div className="subject-summary">
         <span>
           <b>{regimeLabel[period.regime]}</b> · {vatLabel[period.vatStatus]}
+          {period.from === null && book.company.vatReview && !book.company.vatReview.confirmedFor && " (předvyplněno)"}
           {period.flatTax && " · Paušální daň"}
           {period.expenseMethod === "percentage" && " · Výdajový paušál"}
           {period.expenseMethod === "actual" && " · Skutečné výdaje"}
         </span>
         {role === "owner" && (
-          <Button component={Link} to={root + "/settings/registration"} data-action="registration">
+          <Button component={Link} data-action="registration"
+            to={root + (book.company.registry ? "/settings/registration" : "/settings/registration/complete")}>
             {book.company.registry ? "Údaje o zápisu" : "Doplnit zápis"}
           </Button>
         )}
         {role === "owner" && (
           <Button component={Link} to={root + "/settings/vat"} data-action="vat-settings">
-            Nastavení DPH
+            Vztah k DPH
           </Button>
         )}
         {incomplete && role === "owner" && (

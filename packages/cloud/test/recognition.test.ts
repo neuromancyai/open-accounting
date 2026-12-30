@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
-import { changeEvidence, FileRow, Membership, Subject, User } from "../src/db.js";
+import { compareRecognition, createRecognizer, type Recognizer } from "@open-accounting/intelligence";
+import type { EvidenceAction } from "@open-accounting/ontology";
+import { changeEvidence, evidence, FileRow, Membership, Subject, User } from "../src/db.js";
 import { library } from "../src/library.js";
 import { prepareRecognition, runRecognition } from "../src/recognition.js";
-import { createRecognizer } from "../src/recognizer.js";
 import { RecognitionRow } from "../src/workTables.js";
 import { testDatabase } from "./fixture.js";
 
@@ -30,7 +31,7 @@ async function setup(t: TestContext) {
   };
   const lookup = async () => (await library(db.em.fork(), account, subject)).recognition;
   const start = (configured = true) => prepareRecognition(db.em.fork(), configured, subject);
-  const work = (model: ReturnType<typeof createRecognizer>) => runRecognition(db, model, subject);
+  const work = (model: Recognizer) => runRecognition(db, model, subject);
   return { db, subject, account, upload, lookup, start, work };
 }
 
@@ -81,35 +82,163 @@ integration("startup only processes legacy XML locally and resumes active, previ
   await start();
   const resumed = await lookup();
   assert.equal(resumed[current.file].status, "queued");
-  assert.equal(resumed[removed.file].status, "unconfigured");
+  assert.equal(resumed[removed.file], undefined);
   assert.deepEqual(resumed[xml], result);
   assert.deepEqual(resumed[legacy], initial[legacy]);
 });
 
-integration("a delayed retry resumes extraction after restart and never repeats a successful scan", async (t) => {
+integration("single-pass AI results survive startup and still populate the original document", async (t) => {
+  const { db, subject, account, upload, lookup, work, start } = await setup(t);
+  const { file } = await upload();
+  const prior = {
+    status: "recognized",
+    method: "ai",
+    data: { kind: "order", number: "01" },
+    at: Date.now(),
+  } as const;
+  await db.em.fork().nativeUpdate(RecognitionRow, { file }, { status: "recognized", result: prior });
+  await start();
+  assert.equal(await work(createRecognizer({})), false);
+  assert.deepEqual((await lookup())[file], prior);
+  assert.deepEqual((await evidence(db.em.fork(), account, subject)).documents[0].data, prior.data);
+});
+
+integration("a partial comparison keeps both reads and never presents the first kind as confirmed", async (t) => {
+  const { upload, lookup, work, start } = await setup(t);
+  const { file } = await upload();
+  const first = { kind: "invoice", number: "01", amount: "12.00" };
+  const second = { kind: "receipt", number: "01" };
+  const replies = [{ kind: first.kind }, first, { kind: second.kind }, second];
+  const model = createRecognizer(config, async () =>
+    Response.json({ choices: [{ message: { content: JSON.stringify(replies.shift()) } }] }),
+  );
+  assert.equal(await work(model), true);
+  const result = (await lookup())[file];
+  assert.equal(result.status, "recognized");
+  assert.equal(result.method, "ai");
+  assert.ok(!("data" in result));
+  assert.ok(!("classification" in result));
+  assert.deepEqual(result.comparison, {
+    type: "partial",
+    passes: [first, second],
+    consensus: { number: "01" },
+    differences: [
+      { id: "/kind", path: "/kind", type: "mismatch", values: ["invoice", "receipt"] },
+      { id: "/amount", path: "/amount", type: "missing", values: ["12.00", null] },
+    ],
+  });
+  await start();
+  assert.equal(await work(model), false);
+  assert.deepEqual((await lookup())[file], result);
+});
+
+integration("a country-prefixed company ID cannot prefill a disputed VAT ID", async (t) => {
+  const { db, subject, account, upload, work } = await setup(t);
+  await upload();
+  await work(async () => compareRecognition(
+    { kind: "invoice", seller: "CZ12345678", sellerVatId: "CZ12345678" },
+    { kind: "invoice", seller: "CZ12345678", sellerVatId: "CZ12345679" },
+  ));
+  const { documents: [doc] } = await evidence(db.em.fork(), account, subject);
+  assert.deepEqual(doc.unresolved, ["/sellerVatId"]);
+  assert.deepEqual(doc.data, { kind: "invoice" });
+});
+
+integration("manual resolutions replay independently of both original AI reads", async (t) => {
+  const { db, subject, account, upload, lookup, work } = await setup(t);
+  const read = () => evidence(db.em.fork(), account, subject);
+  const save = (revision: number, action: EvidenceAction) =>
+    changeEvidence(db.em.fork(), account, subject, { requestId: randomUUID(), revision, action });
+
+  const header = await upload();
+  await work(async () =>
+    compareRecognition(
+      { kind: "invoice", number: "01", amount: "12" },
+      { kind: "invoice", number: "01", amount: "13" },
+    ),
+  );
+  const items = await upload();
+  await work(async () =>
+    compareRecognition(
+      { kind: "invoice", lines: [{ description: "A" }, { description: "B", quantity: "1" }] },
+      { kind: "order", lines: [{ description: "X" }, { description: "B", quantity: "2" }] },
+    ),
+  );
+  const original = await lookup();
+  const before = await read();
+  const [first, second] = before.documents;
+  assert.deepEqual(first.unresolved, ["/amount"]);
+  assert.deepEqual(second.unresolved, ["/kind", "/lines/0/description", "/lines/1/quantity"]);
+  assert.deepEqual(second.data, { kind: "unknown", lines: [{ description: "" }, { description: "B" }] });
+
+  const edit = { type: "correct" as const, document: items.document, files: [items.file] };
+  await assert.rejects(save(items.revision, { ...edit, changes: { note: "Unrelated" } }), {
+    code: "recognition-unresolved",
+  });
+  await assert.rejects(save(items.revision, { ...edit, changes: { kind: "unknown" }, removedLines: [0] }), {
+    code: "recognition-unresolved",
+  });
+  assert.deepEqual(await read(), before);
+
+  const cleared = await save(items.revision, {
+    type: "correct",
+    document: header.document,
+    files: [header.file],
+    changes: { amount: "" },
+  });
+  const resolved = await save(cleared.history.length, {
+    ...edit,
+    changes: { kind: "unknown" },
+    removedLines: [0],
+    lineChanges: [{ index: 1, changes: { quantity: "3" } }],
+    addedLines: [{ description: "C" }],
+  });
+  await save(resolved.history.length, { ...edit, changes: { note: "Reviewed" } });
+  const { documents } = await read();
+  assert.ok(documents.every((doc) => !("unresolved" in doc)));
+  assert.deepEqual(documents[0].data, { kind: "invoice", number: "01", amount: "" });
+  assert.deepEqual(documents[1].data, {
+    kind: "unknown",
+    lines: [{ description: "B", quantity: "3" }, { description: "C" }],
+    note: "Reviewed",
+  });
+  assert.deepEqual(await lookup(), original);
+});
+
+integration("retries restart both passes and only publish the completed comparison", async (t) => {
   const { db, upload, lookup, work, start } = await setup(t);
   const { file } = await upload();
   const steps: string[] = [];
+  let duringSecondPass: unknown;
   const model = createRecognizer(config, async (_, options) => {
     const step = JSON.parse(String(options?.body)).response_format.json_schema.name;
     steps.push(step);
-    if (steps.length === 2) return new Response(null, { status: 503 });
+    if (steps.length === 4) {
+      duringSecondPass = (await lookup())[file];
+      return new Response(null, { status: 503 });
+    }
     const content = JSON.stringify(step === "classification" ? { kind: "order" } : { kind: "order", number: "1" });
     return Response.json({ choices: [{ message: { content }, finish_reason: "stop" }] });
   });
   assert.equal(await work(model), true);
-  const retry = (await lookup())[file];
-  assert.deepEqual(retry, { status: "queued", classification: { kind: "order", at: retry.classification?.at } });
+  assert.deepEqual(duringSecondPass, { status: "processing" });
+  assert.deepEqual((await lookup())[file], { status: "queued" });
   await start();
   assert.equal(await work(model), false);
   await db.em.fork().nativeUpdate(RecognitionRow, { file }, { modified: 0 });
   assert.equal(await work(model), true);
   const success = (await lookup())[file];
   assert.equal(success.status, "recognized");
-  assert.deepEqual(success.classification, retry.classification);
+  assert.equal(success.comparison?.type, "successful");
+  assert.deepEqual(success.comparison.consensus, { kind: "order", number: "1" });
+  assert.ok(!("data" in success));
+  assert.ok(!("classification" in success));
   await start();
   assert.equal(await work(model), false);
-  assert.deepEqual(steps, ["classification", "extraction", "extraction"]);
+  assert.deepEqual(steps, [
+    "classification", "extraction", "classification", "extraction",
+    "classification", "extraction", "classification", "extraction",
+  ]);
 });
 
 integration("provider outages exhaust a fixed retry budget, even across restarts", async (t) => {

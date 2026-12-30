@@ -5,8 +5,9 @@ import { createApi, fetchBaseQuery } from "@reduxjs/toolkit/query/react";
 import { useDispatch, useSelector } from "react-redux";
 import type {
   Context,
+  ContactHistoryEntry,
+  RegistryPreview,
   Api,
-  InvoiceExample,
   Library,
   Mutation,
   RegistrySuggestion,
@@ -17,7 +18,7 @@ import type {
   Session,
   Workspace,
 } from "@open-accounting/cloud";
-import type { NewCompany, Declaration, Registration, VatHistoryChange } from "@open-accounting/ontology";
+import type { Declaration, Registration, VatHistoryChange } from "@open-accounting/ontology";
 
 export type Scope = { username: string; company: string };
 const identity = (username: string) => ({ "x-accounting-user": username });
@@ -38,7 +39,7 @@ export const api = createApi({
     },
   }),
   keepUnusedDataFor: 0,
-  tagTypes: ["Session", "Workspace", "Work", "Evidence", "Library", "Agents", "Imports", "Tasks"],
+  tagTypes: ["Session", "Workspace", "Work", "Evidence", "Library", "Agents", "Imports", "Tasks", "ContactHistory"],
   endpoints: (build) => ({
     stats: build.query<PublicStats, void>({ query: () => "stats" }),
     session: build.query<Session | null, void>({
@@ -83,7 +84,7 @@ export const api = createApi({
         if (data.type !== "close" || !data.decisions?.length)
           return "sources" in data || ["close", "delete", "reopen"].includes(data.type) ? [list, "Library"] : [list];
         return data.decisions.some((d) => d.accept)
-          ? [list, "Work", "Workspace", "Evidence", "Library"]
+          ? [list, "Work", "Workspace", "Evidence", "Library", "Imports"]
           : [list, "Work", "Library"];
       },
     }),
@@ -110,7 +111,7 @@ export const api = createApi({
       invalidatesTags: (result, _error, { data }) =>
         result
           ? data.type === "commit"
-            ? ["Workspace", "Evidence", "Library", "Work", "Tasks"]
+            ? ["Workspace", "Evidence", "Library", "Work", "Tasks", "Imports"]
             : ["Work", "Tasks"]
           : [],
     }),
@@ -158,36 +159,50 @@ export const api = createApi({
     processEvidence: build.mutation<Api["evidence"][1], { scope: Scope; data: Api["evidence"][0] | Api["intake"][0] }>({
       query: ({ scope, data }) =>
         post("companies/" + scope.company + ("upload" in data ? "/intake" : "/evidence"), data, scope.username),
-      invalidatesTags: (result, _error, { data }) => (result && "upload" in data ? ["Library"] : []),
+      invalidatesTags: (result, _error, { data }) => {
+        if (!result) return [];
+        if ("upload" in data) return ["Library"];
+        return data.action.type === "review" && data.action.status === "archived"
+          ? ["Workspace", "Library", "Tasks", "Imports"]
+          : [];
+      },
     }),
     onboard: build.mutation<Session, { username: string; data: Onboarding }>({
       query: ({ username, data }) => post("onboarding", data, username),
     }),
-    searchAres: build.mutation<RegistryResults, { username: string; filter: RegistrySearch }>({
+    searchAres: build.mutation<RegistryResults, { username: string; filter: RegistrySearch & { contact?: boolean } }>({
       query: ({ username, filter }) => post("ares/search", filter, username),
     }),
-    createCompany: build.mutation<Context, { username: string; data: NewCompany }>({
+    createCompany: build.mutation<Context, { username: string; data: Api["companies"][0] }>({
       query: ({ username, data }) => post("companies", data, username),
     }),
     putContact: build.mutation<Workspace, { scope: Scope; data: Api["contacts"][0] }>({
       query: ({ scope, data }) => post(`companies/${scope.company}/contacts`, data, scope.username),
+      invalidatesTags: (result) => result ? ["ContactHistory"] : [],
+    }),
+    deleteContact: build.mutation<Workspace, { scope: Scope } & Api["deleteContact"][0]>({
+      query: ({ scope, contactId, revision }) =>
+        post(`companies/${scope.company}/contacts/${contactId}/delete`, { revision }, scope.username),
+    }),
+    contactRegistry: build.query<RegistryPreview, { scope: Scope } & ({ ico: string } | { dic: string })>({
+      // Keep the lookup result available while the search dialog hands off to the detail route.
+      keepUnusedDataFor: 60,
+      query: ({ scope, ...lookup }) => post(`companies/${scope.company}/contacts/registry`, lookup, scope.username),
+    }),
+    contactHistory: build.query<ContactHistoryEntry[], { scope: Scope; contactId: string }>({
+      query: ({ scope, contactId }) => ({
+        url: `companies/${scope.company}/contacts/${contactId}/history`,
+        headers: identity(scope.username),
+      }),
+      providesTags: ["ContactHistory", "Workspace"],
+    }),
+    commentContact: build.mutation<ContactHistoryEntry[], { scope: Scope; contactId: string; text: string }>({
+      query: ({ scope, contactId, text }) =>
+        post(`companies/${scope.company}/contacts/${contactId}/comments`, { text }, scope.username),
     }),
     upload: build.mutation<Workspace, { scope: Scope; data: Api["files"][0] }>({
       query: ({ scope, data }) => post(`companies/${scope.company}/files`, data, scope.username),
       invalidatesTags: (result, _error, { data }) => (result && data.source ? ["Library", "Evidence"] : []),
-    }),
-    renderTemplate: build.query<
-      { body: string; css: string },
-      { scope: Scope; template: string; invoice: string | InvoiceExample }
-    >({
-      query: ({ scope, template, invoice }) =>
-        typeof invoice === "string"
-          ? {
-              url: `companies/${scope.company}/templates/${template}/render`,
-              headers: identity(scope.username),
-              params: { invoice },
-            }
-          : post(`companies/${scope.company}/templates/${template}/preview`, invoice, scope.username),
     }),
     updateDocuments: build.mutation<Workspace, { scope: Scope; data: Api["documents"][0] }>({
       query: ({ scope, data }) => post(`companies/${scope.company}/documents`, data, scope.username),

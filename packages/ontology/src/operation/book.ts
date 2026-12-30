@@ -136,7 +136,9 @@ export const verifyBook = {
     // wording in effect when it was saved, preserving its original snapshot.
     const atRegistration = (registry: Book["company"]["registry"]) => ({
       ...rebuilt,
-      company: { ...company, registry },
+      // Replaying an existing document validates the historical tax calculation.
+      // A pending confirmation only applies to new issues.
+      company: { ...company, registry, vatReview: undefined },
     });
     for (const request of book.advances ?? []) {
       const expected = recordAdvance.run(atRegistration(request.company?.registry), request);
@@ -181,5 +183,6 @@ export const verifyBook = {
 export function readInvoice(snapshot: Invoice | (Omit<Invoice, "items"> & SaleItem)): Invoice {
   if ("items" in snapshot) return snapshot;
   const { kind, description, quantity, unitNet, tax } = snapshot;
+  requireFact(tax.rate !== "mixed", "invoice-inconsistent", snapshot.id);
   return { ...snapshot, items: [{ kind, description, quantity, unitNet, tax }] };
 }

@@ -1,0 +1,112 @@
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  color: var(--ink);
+  background: white;
+  font: 13px/1.5 "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+article {
+  --gutter: clamp(24px, 6.7vw, 58px);
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+header { position: relative; display: flex; align-items: center }
+.heading { position: relative }
+h1 { margin: 0 }
+.draft, .caption, .kind, #payment small {
+  text-transform: uppercase;
+  font-size: 10px;
+  line-height: 1.4;
+  letter-spacing: .16em;
+  font-weight: 700;
+}
+.draft { margin-bottom: 6px }
+.parties, .terms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8% }
+.parties { padding: 34px 0 29px }
+.parties strong { display: block; margin: 7px 0 4px }
+.ids { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 2px 18px; font-size: 12px; color: var(--muted) }
+.ids b { color: var(--ink); font-weight: 500; margin-left: 3px }
+.pair { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; line-height: 1.55 }
+.pair + .pair { margin-top: 4px }
+.pair span { color: var(--muted) }
+.pair b { font-weight: 550; text-align: right }
+.dates:only-child { grid-column: 1/-1; display: flex; justify-content: space-between }
+.dates:only-child .pair { display: grid; gap: 4px; margin: 0 }
+.dates:only-child b { text-align: left }
+table { margin: 28px 0 0; border-collapse: collapse; width: 100%; font-size: inherit; table-layout: fixed }
+th, td { padding: 13px 6px; border-bottom: 1px solid var(--rule); text-align: right; vertical-align: baseline }
+th { font-size: 11px; color: var(--muted); font-weight: 600; vertical-align: bottom }
+tr > :first-child { text-align: left; padding-left: 0 }
+tr > :last-child { padding-right: 0; font-weight: 650 }
+th:nth-child(2) { width: 15% }
+th:nth-child(3) { width: 21% }
+th:nth-child(4):not(:last-child) { width: 11% }
+th:last-child { width: 18% }
+td small { display: block; font-size: 11px; color: var(--muted) }
+.label { display: none }
+.summary { display: flex; justify-content: space-between; align-items: start; gap: 18px; padding: 32px 0 }
+#payment { flex: none; text-align: center }
+#payment img { display: block; width: 100%; height: auto }
+#payment small { display: block; font-size: 9px }
+.amounts { margin-left: auto; width: 54%; max-width: 100%; align-self: center }
+footer { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 14px; margin-top: 16px }
+footer:only-child { margin-top: 0 }
+footer strong { text-align: right; margin-left: auto; line-height: 1.2 }
+footer i { font-style: normal }
+.imprint { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; font-size: 11px; color: var(--muted) }
+.imprint b { text-align: right; font-weight: 600 }
+@media screen {
+  article { padding-bottom: 28px }
+  .imprint { margin-top: 26px }
+}
+@page { size: A4; margin: 13mm 0 }
+@media print {
+  article { --gutter: 14mm; min-height: 270mm; display: flex; flex-direction: column }
+  .imprint { margin-top: auto }
+  thead { display: table-header-group }
+  thead, tr, header, .parties, .terms, .summary, .imprint { break-inside: avoid }
+  .summary { break-after: avoid }
+  article:has(tbody tr:nth-child(8)) .parties { padding: 20px 0 }
+  article:has(tbody tr:nth-child(8)) .terms { padding-block: 14px }
+  article:has(tbody tr:nth-child(8)) table { margin-top: 12px }
+  article:has(tbody tr:nth-child(8)) td { padding-block: 4px }
+  article:has(tbody tr:nth-child(8)) .summary { padding: 16px 0 }
+}
+@media screen and (max-width: 680px) {
+  body { font-size: 12px }
+  article { --gutter: 5vw }
+  .parties, .terms { column-gap: 5% }
+  .ids { gap: 2px 12px; font-size: 11px }
+  th, td { padding-inline: 3px }
+  th { font-size: 10px }
+  .amounts { width: 62% }
+}
+@media screen and (max-width: 520px) {
+  .parties, .terms { grid-template-columns: 1fr; gap: 20px }
+  .parties { padding: 22px 0 }
+  .dates:only-child { display: block }
+  .dates:only-child .pair { display: flex; margin-top: 4px }
+  table { margin-top: 12px }
+  table, tbody { display: block }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid var(--rule);
+    padding: 12px 0;
+    gap: 6px;
+  }
+  td { border: 0; padding: 0 }
+  td:first-child { grid-column: 1/-1; font-weight: 650 }
+  td:nth-child(2), td:nth-child(4):not(:last-child) { text-align: left }
+  td:last-child:nth-child(4) { grid-column: 1/-1 }
+  .label { display: block }
+  .summary { flex-direction: column-reverse; align-items: center; padding: 24px 0 8px }
+  .amounts { width: 100% }
+  .imprint { flex-wrap: wrap; gap: 4px }
+}

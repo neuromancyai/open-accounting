@@ -124,7 +124,7 @@ export function Imports({ context, source }: { context: Context; source: string 
             <Button component={Link} to={root + "/task?job=" + j.id} disabled={!j.created}>
               Zkontrolovat návrhy
             </Button>
-            {j.loaded === j.size && (
+            {j.loaded === j.size && !j.sourceRemoved && (
               <Button component="a" href={"/api/companies/" + scope.company + "/imports/" + j.id + "/source"}>
                 Originál
               </Button>

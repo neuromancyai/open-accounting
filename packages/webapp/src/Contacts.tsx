@@ -1,41 +1,28 @@
-import { useWork } from "./WorkSession.js";
-import { useEffect, useMemo, useState } from "react";
-import {
-  Alert,
-  Autocomplete,
-  Button,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  TableRow,
-  TableCell,
-  TextField,
-  TableContainer,
-  TableHead,
-  TableBody,
-} from "@mui/material";
+import { useMemo, useState } from "react";
+import { Alert, Autocomplete, Button, InputAdornment, LinearProgress, TextField } from "@mui/material";
 import { styled } from "@mui/material/styles";
 import Add from "@mui/icons-material/Add";
-
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { useOutletContext } from "react-router";
-import { ContactInput, documentRows, type Contact, type Party } from "@open-accounting/ontology";
-import type { RegistrySuggestion, Workspace } from "@open-accounting/cloud";
-import type { Context } from "./Workspace.js";
-import { api, useAppDispatch } from "./state.js";
+import Edit from "@mui/icons-material/Edit";
+import Search from "@mui/icons-material/SearchRounded";
+import { useOutletContext, useSearchParams } from "react-router";
+import { documentRows, type ContactInput, type Contact, type Party } from "@open-accounting/ontology";
+import type { Workspace } from "@open-accounting/cloud";
+import { Heading, type Context } from "./Workspace.js";
+import { api } from "./state.js";
 import { errorText } from "./messages.js";
-import { ValidationField } from "./ValidationField.js";
-import { LoaderButton } from "./LoaderButton.js";
-import { AgendaTable, RegisterPanel } from "./Agendas.styles.js";
-import { Tools } from "./layout.js";
+import { ContactPage, fromRegistry, type ContactEditorRequest } from "./ContactPage.js";
+import { ContactDialog } from "./ContactDialog.js";
+import { contactRows, ContactTable, type ContactSort } from "./ContactTable.js";
+import { ContactHistory } from "./ContactHistory.js";
+import { RegisterPanel } from "./Agendas.styles.js";
+import { RegisterPagination } from "./RegisterTable.js";
+import { Content, Tools } from "./layout.js";
+import { tableHeaderBackground } from "./theme.js";
+
 const Grid = styled("div")({
   display: "grid",
   gridTemplateColumns: "1fr 1fr",
   gap: 14,
-  "#contact-editor &": { paddingTop: 9 },
-  "& .wide": { gridColumn: "1/-1" },
   "@media(max-width:550px)": { gridTemplateColumns: "1fr" },
 });
 const PartySection = styled("section")({
@@ -45,310 +32,238 @@ const PartySection = styled("section")({
   "& .picker > button": { whiteSpace: "nowrap", flexShrink: 0 },
   "@media(max-width:550px)": { "& .picker": { alignItems: "stretch", flexDirection: "column", gap: 6 } },
 });
-const roles = { customer: "Odběratel", supplier: "Dodavatel", both: "Odběratel i dodavatel" };
-const labels = { name: "Název nebo jméno", ico: "IČO", dic: "DIČ", seat: "Sídlo", email: "E-mail" };
-type Entry = ContactInput & { id?: string };
+const labels = { ico: "IČO", dic: "DIČ", seat: "Sídlo" };
+type Entry = ContactInput & Partial<Pick<Contact, "id" | "revision">>;
 
 function contactOptions({ contacts, book }: Workspace) {
   const entries: Entry[] = [...contacts];
-  const seen = new Set<string>();
-  const key = (p: Party) => p.ico || p.dic || p.name + " " + p.seat;
-  for (const c of contacts) seen.add(key(c));
-  for (const row of documentRows(book)) {
-    const p = row.party;
-    if (p.contactId || seen.has(key(p))) continue;
-    seen.add(key(p));
-    entries.push({ ...p, role: row.direction === "issued" ? "customer" : "supplier" });
+  const seen = new Set(contacts.map((c) => c.ico));
+  for (const { party: p } of documentRows(book)) {
+    if (!p.ico || p.contactId || seen.has(p.ico)) continue;
+    seen.add(p.ico);
+    entries.push(p);
   }
   return entries.sort((a, b) => a.name.localeCompare(b.name, "cs"));
 }
-function AresPicker({ select }: { select: (party: RegistrySuggestion) => void }) {
-  const { scope } = useOutletContext<Context>();
+const blank: Entry = { name: "", seat: "", dic: "" };
+
+export function Contacts() {
+  const { scope, workspace } = useOutletContext<Context>();
+  const [params, setParams] = useSearchParams();
+  const ico = params.get("new");
+  const contactId = params.get("contact") || (ico && workspace.contacts.find((c) => c.ico === ico)?.id);
+  // Only the document itself determines which saved contact details to display.
+  const record = params.get("record");
+  const partner = record && contactId
+    ? workspace.book.invoices.find((invoice) => invoice.id === record)?.buyer
+      ?? workspace.book.purchases?.find((invoice) => invoice.id === record)?.supplier
+    : undefined;
+  const revision = partner?.contactId === contactId ? partner?.contactRevision : undefined;
   const [query, search] = useState("");
-  const [options, setOptions] = useState<RegistrySuggestion[]>([]);
-  const [find] = api.useSearchAresMutation();
-  const [lookup] = api.useLookupMutation();
-  const [busy, loading] = useState(false);
-  const [note, message] = useState("");
-  useEffect(() => {
-    let active = true;
-    const name = query.trim();
-    setOptions([]);
-    message("");
-    if (name.length < 3 || (/^\d+$/.test(name) && name.length !== 8)) {
-      loading(false);
-      return;
-    }
-    loading(true);
-    const timer = setTimeout(async () => {
-      try {
-        const username = scope.username;
-        const results = /^\d{8}$/.test(name)
-          ? [await lookup({ username, ico: name }).unwrap()]
-          : (await find({ username, filter: { name, start: 0 } }).unwrap()).matches;
-        if (active) setOptions(results);
-      } catch (e) {
-        if (active) message(errorText(e));
-      } finally {
-        if (active) loading(false);
-      }
-    }, 350);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [query, scope, find, lookup]);
-  return (
-    <Autocomplete<RegistrySuggestion>
-      options={options}
-      value={null}
-      loading={busy}
-      loadingText="Vyhledávám…"
-      noOptionsText={note || (query.length < 3 ? "Zadejte název nebo IČO" : "Žádná shoda")}
-      onInputChange={(_, v) => search(v)}
-      filterOptions={(opts) => opts}
-      getOptionKey={(v) => v.ico}
-      getOptionLabel={(v) => v.name + " · " + v.ico}
-      onChange={(_, item) => {
-        if (item) select(item);
+  const [lookup, setLookup] = useState<string>();
+  const [sort, setSort] = useState<ContactSort>({ key: "name", direction: "asc" });
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(25);
+  const rows = useMemo(() => contactRows(workspace.contacts, query, sort), [workspace.contacts, query, sort]);
+  const writable = workspace.role !== "reader";
+  const { currentData, error } = api.useContactRegistryQuery(
+    { scope, ico: ico ?? "" }, { skip: !ico || !writable || !!contactId },
+  );
+  const pending = useMemo(() => currentData && fromRegistry(currentData), [currentData]);
+  const back = () => {
+    const current = revision !== undefined && workspace.contacts.find((c) => c.id === contactId);
+    setParams(current ? { contact: current.id } : {}, { replace: true });
+  };
+  const saved = (contact: Contact) => setParams({ contact: contact.id }, { replace: true });
+  const dialog = lookup !== undefined && writable && (
+    <ContactDialog
+      initial={lookup}
+      close={() => setLookup(undefined)}
+      select={({ registry: { ares } }) => {
+        setLookup(undefined);
+        const match = workspace.contacts.find((contact) => contact.ico === ares.ico);
+        setParams(match ? { contact: match.id } : { new: ares.ico });
       }}
-      renderInput={(params) => <TextField {...params} label="Vyhledat v ARES" placeholder="Název nebo IČO" />}
     />
   );
-}
-function ContactDialog({
-  entry,
-  close,
-  saved,
-}: {
-  entry: Entry;
-  close: () => void;
-  saved: (contact: Contact) => void;
-}) {
-  const { scope } = useOutletContext<Context>();
-  const session = useWork();
-  const [stageError, report] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [put, { isLoading, error }] = api.usePutContactMutation();
-  const dispatch = useAppDispatch();
-  const {
-    register,
-    setValue,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<ContactInput>({ defaultValues: entry, mode: "onTouched", resolver: zodResolver(ContactInput) });
-  const save = handleSubmit(async (contact) => {
-    if (session.id) {
-      setSaving(true);
-      try {
-        const projection = await session.stage({ type: "contact", id: entry.id, data: contact });
-        saved(projection.workspace.contacts.at(-1)!);
-      } catch (e) {
-        report(errorText(e));
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
-    const { data } = await put({ scope, data: { contact, id: entry.id } });
-    if (!data) return;
-    dispatch(api.util.upsertQueryEntries([{ endpointName: "workspace", arg: scope, value: data }]));
-    saved(data.contacts.at(-1)!);
-  });
-  return (
-    <Dialog open maxWidth="sm" onClose={close} aria-labelledby="contact-title">
-      <DialogTitle id="contact-title">{entry.id ? "Upravit kontakt" : "Nový kontakt"}</DialogTitle>
-      <DialogContent>
-        <form
-          id="contact-editor"
-          noValidate
-          onChange={(e) => e.stopPropagation()}
-          onSubmit={(e) => {
-            e.stopPropagation();
-            void save(e);
-          }}
-        >
-          <Grid>
-            <div className="wide">
-              <AresPicker
-                select={(r) => {
-                  setValue("name", r.name, { shouldValidate: true });
-                  setValue("seat", r.seat, { shouldValidate: true });
-                  setValue("ico", r.ico, { shouldValidate: true });
-                  setValue("dic", r.dic ?? "", { shouldValidate: true });
-                }}
-              />
-            </div>
-            {(["name", "role", "ico", "dic", "seat", "email"] as const).map((key) => {
-              const { ref, ...field } = register(key, key === "ico" ? { setValueAs: (v) => v || undefined } : {});
-              return key === "role" ? (
-                <TextField
-                  key={key}
-                  select
-                  label="Role"
-                  defaultValue={entry.role}
-                  {...field}
-                  inputRef={ref}
-                  slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
-                >
-                  {Object.entries(roles).map(([v, n]) => (
-                    <option key={v} value={v}>
-                      {n}
-                    </option>
-                  ))}
-                </TextField>
-              ) : (
-                <ValidationField
-                  key={key}
-                  required={key === "name" || key === "seat"}
-                  {...field}
-                  inputRef={ref}
-                  label={labels[key]}
-                  issue={errors[key]?.message}
-                  slotProps={{ inputLabel: { shrink: true } }}
-                />
-              );
-            })}
-          </Grid>
-          {stageError && <Alert severity="error">{stageError}</Alert>}
-          {error && <Alert severity="error">{errorText(error)}</Alert>}
-        </form>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={close}>Zrušit</Button>
-        <LoaderButton form="contact-editor" loading={isLoading || saving}>
-          {session.id ? "Uložit do návrhu" : entry.id ? "Uložit kontakt" : "Vytvořit kontakt"}
-        </LoaderButton>
-      </DialogActions>
-    </Dialog>
+  if (contactId && record && revision === undefined) return (
+    <Alert severity="warning" action={<Button onClick={back}>Zpět</Button>}>Kontakt k dokladu není dostupný.</Alert>
   );
-}
-const blank: Entry = { name: "", seat: "", dic: "", role: "both" };
-export function Contacts() {
-  const { workspace } = useOutletContext<Context>();
-  const [query, search] = useState("");
-  const [editor, edit] = useState<Entry>();
-  const entries = useMemo(() => contactOptions(workspace), [workspace]);
-  const rows = entries.filter((c) =>
-    [c.name, c.ico, c.dic, c.seat, c.email]
-      .join(" ")
-      .toLocaleLowerCase("cs")
-      .includes(query.trim().toLocaleLowerCase("cs")),
-  );
+  if (contactId) return <ContactHistory contactId={contactId} revision={revision} back={back} saved={saved} />;
+  if (ico) {
+    if (!writable || error) return (
+      <Alert severity="warning" action={<Button onClick={back}>Zpět</Button>}>
+        {error ? errorText(error) : "Máte přístup pouze pro čtení."}
+      </Alert>
+    );
+    if (!pending) return <LinearProgress />;
+    return <ContactPage key={ico} entry={pending} saved={saved} back={back} />;
+  }
+
+  // Deleting the last contact on a page can reduce the page count.
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(rows.length / rowsPerPage) - 1));
+  const start = currentPage * rowsPerPage;
   return (
-    <RegisterPanel variant="outlined">
-      <Tools>
-        <TextField
-          className="search"
-          type="search"
-          placeholder="Hledat kontakt…"
-          value={query}
-          onChange={(e) => search(e.target.value)}
-        />
-        {workspace.role !== "reader" && (
-          <Button variant="contained" startIcon={<Add />} onClick={() => edit(blank)}>
-            Nový kontakt
+    <>
+      <Heading page="people">
+        {writable && (
+          <Button data-contact-actions variant="contained" startIcon={<Add />} onClick={() => setLookup("")}>
+            Přidat kontakt
           </Button>
         )}
-      </Tools>
-      <TableContainer>
-        <AgendaTable>
-          <TableHead>
-            <TableRow>
-              {["Kontakt", "IČO", "DIČ", "Sídlo", "E-mail", "Role", ""].map((k) => (
-                <TableCell key={k}>{k}</TableCell>
-              ))}
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {rows.map((r, i) => (
-              <TableRow key={r.id ?? i}>
-                <TableCell>
-                  <b>{r.name}</b>
-                </TableCell>
-                <TableCell>{r.ico || "—"}</TableCell>
-                <TableCell>{r.dic || "—"}</TableCell>
-                <TableCell>{r.seat}</TableCell>
-                <TableCell>{r.email || "—"}</TableCell>
-                <TableCell>{roles[r.role]}</TableCell>
-                <TableCell>
-                  {workspace.role !== "reader" && (
-                    <Button onClick={() => edit(r)}>{r.id ? "Upravit" : "Uložit z dokladu"}</Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-            {!rows.length && (
-              <TableRow>
-                <TableCell colSpan={7} className="empty">
-                  {query ? "Žádná shoda" : "Zatím nemáte žádné kontakty"}
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </AgendaTable>
-      </TableContainer>
-      {editor && <ContactDialog entry={editor} close={() => edit(undefined)} saved={() => edit(undefined)} />}
-    </RegisterPanel>
+      </Heading>
+      <Content>
+        <RegisterPanel variant="outlined">
+          <Tools sx={{ bgcolor: tableHeaderBackground }}>
+            <TextField
+              fullWidth
+              type="search"
+              placeholder="Hledat kontakt, osobu nebo účet…"
+              slotProps={{
+                htmlInput: { "aria-label": "Hledat kontakt, osobu nebo účet" },
+                input: {
+                  startAdornment: (
+                    <InputAdornment position="start" disablePointerEvents>
+                      <Search fontSize="small" color="action" />
+                    </InputAdornment>
+                  ),
+                },
+              }}
+              value={query}
+              onChange={(e) => {
+                search(e.target.value);
+                setPage(0);
+              }}
+            />
+          </Tools>
+          <ContactTable
+            key={`${currentPage}/${rowsPerPage}`}
+            rows={rows.slice(start, start + rowsPerPage)}
+            writable={writable}
+            query={query}
+            sort={sort}
+            onSort={(next) => {
+              setSort(next);
+              setPage(0);
+            }}
+          />
+          <RegisterPagination
+            count={rows.length}
+            total={workspace.contacts.length}
+            page={currentPage}
+            rowsPerPage={rowsPerPage}
+            onChange={(next, size) => {
+              setPage(next);
+              setRowsPerPage(size);
+            }}
+          />
+        </RegisterPanel>
+        {dialog}
+      </Content>
+    </>
   );
 }
 export function PartnerFields({
   received,
   onEdit,
   initial,
+  onPartyChange,
+  suggestedBankAccount,
+  openContact,
+  compact = false,
+  requireDic,
 }: {
   received: boolean;
   onEdit: () => void;
   initial?: Party;
+  compact?: boolean;
+  requireDic?: boolean;
+  onPartyChange?: (party: Party) => void;
+  suggestedBankAccount?: string;
+  openContact: (request: ContactEditorRequest) => void;
 }) {
   const { workspace } = useOutletContext<Context>();
   const [party, update] = useState<Party>(initial ?? blank);
-  const [adding, add] = useState(false);
+  const [lookup, setLookup] = useState<string>();
   const entries = useMemo(() => contactOptions(workspace), [workspace]);
-  const role = received ? "supplier" : "customer";
-  const pick = (c: Entry) => {
-    update({ contactId: c.id, name: c.name, seat: c.seat, dic: c.dic, ico: c.ico });
+  const linked = workspace.contacts.find((c) => c.id === party.contactId);
+  const partnerLabel = received ? "Dodavatel" : "Odběratel";
+  const change = (next: Party) => {
+    update(next);
+    onPartyChange?.(next);
     onEdit();
   };
+  const pick = (c: Entry | null) =>
+    change(
+      c
+        ? { contactId: c.id, contactRevision: c.revision, name: c.name, seat: c.seat, dic: c.dic, ico: c.ico }
+        : compact ? blank : { ...party, contactId: undefined, contactRevision: undefined },
+    );
   return (
-    <PartySection>
+    <PartySection className={compact ? "invoice-party" : undefined}>
       <div className="picker">
-        <Autocomplete<Entry>
+        <Autocomplete<Entry, false, false, boolean>
           fullWidth
+          freeSolo={compact}
+          forcePopupIcon
+          inputValue={compact ? party.name : undefined}
+          onInputChange={(_, name, reason) => {
+            if (!compact || (reason !== "input" && reason !== "clear")) return;
+            // Editing a registered name starts a new, unlinked party.
+            change({ ...(linked || reason === "clear" ? blank : party), name });
+          }}
           options={entries}
-          value={null}
+          value={linked ?? null}
           blurOnSelect
-          getOptionLabel={(c) => [c.name, c.ico, c.dic].filter(Boolean).join(" · ")}
+          clearText="Odpojit kontakt"
+          getOptionKey={(c) => typeof c === "string" ? c : c.id ?? [c.name, c.seat, c.ico, c.dic].join(" ")}
+          getOptionLabel={(c) => typeof c === "string" ? c : [c.name, c.ico, c.dic, !c.id && "Z dokladu"].filter(Boolean).join(" · ")}
           noOptionsText="Žádný kontakt"
           onChange={(_, c) => {
-            if (c) pick(c);
+            if (typeof c !== "string") pick(c);
           }}
-          renderInput={(p) => <TextField {...p} label="Vybrat z kontaktů" />}
+          renderInput={(p) => compact ? (
+            <TextField {...p} required name="name" label={partnerLabel} placeholder="Název, IČO nebo DIČ" />
+          ) : <TextField {...p} label={linked ? "Propojený kontakt" : "Vybrat z kontaktů"} />}
         />
-        <Button data-action="create-partner" startIcon={<Add />} onClick={() => add(true)}>
-          {received ? "Nový dodavatel" : "Nový odběratel"}
+        <Button
+          data-action={linked ? "edit-partner" : "create-partner"}
+          startIcon={linked ? <Edit /> : <Add />}
+          onClick={() => linked
+            ? openContact({ entry: linked, suggestedBankAccount, saved: pick, fromDocument: "edit" })
+            : setLookup(party.ico || party.dic || party.name)}
+        >
+          {linked ? "Upravit kontakt" : received ? "Nový dodavatel" : "Nový odběratel"}
         </Button>
       </div>
       <input type="hidden" name="contactId" value={party.contactId ?? ""} />
-      <Grid>
-        {(["name", "seat", "ico", "dic"] as const).map((k) => (
+      <input type="hidden" name="contactRevision" value={party.contactRevision ?? ""} />
+      <Grid className="party-details">
+        {(["name", "seat", "ico", "dic"] as const).filter((k) => !compact || k !== "name").map((k) => (
           <TextField
             key={k}
             name={k}
-            required={k === "name" || k === "seat"}
+            required={k === "name" || k === "seat" || (k === "dic" && requireDic)}
             value={party[k] ?? ""}
-            onChange={(e) => update({ ...party, [k]: e.target.value })}
-            label={k === "name" ? roles[role] : labels[k]}
+            slotProps={{ input: { readOnly: !!linked } }}
+            onChange={(e) => change({ ...party, [k]: e.target.value, contactId: undefined, contactRevision: undefined })}
+            label={k === "name" ? partnerLabel : labels[k]}
           />
         ))}
       </Grid>
-      {adding && (
+      {lookup !== undefined && (
         <ContactDialog
-          entry={{ ...party, role }}
-          close={() => add(false)}
-          saved={(c) => {
-            pick(c);
-            add(false);
+          initial={lookup}
+          close={() => setLookup(undefined)}
+          select={(subject) => {
+            setLookup(undefined);
+            const existing = workspace.contacts.find((c) => c.ico === subject.registry.ares.ico);
+            openContact({
+              entry: existing ?? fromRegistry(subject),
+              suggestedBankAccount,
+              saved: pick,
+              fromDocument: "select",
+            });
           }}
         />
       )}

@@ -24,18 +24,13 @@ type Identity = { session: Session | null; change: (session: Session | null, to:
 const IdentityContext = createContext<Identity | null>(null);
 export const useIdentity = () => useContext(IdentityContext)!;
 
-const noticeSx = {
-  pointerEvents: "none",
-  "body:has([data-document-actions]) &": { bottom: "calc(100px + env(safe-area-inset-bottom))" },
-} as const;
-
 const Notices = memo(function Notices() {
   const message = useAppSelector((s) => s.view.notice);
   const dispatch = useAppDispatch();
   return (
     <Snackbar
       anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
-      sx={noticeSx}
+      sx={{ pointerEvents: "none" }}
       open={!!message}
       message={message}
       autoHideDuration={4500}

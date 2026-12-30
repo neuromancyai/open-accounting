@@ -2,25 +2,19 @@ import { Tooltip } from "@mui/material";
 import { styled } from "@mui/material/styles";
 import Pending from "@mui/icons-material/AccessTimeRounded";
 import Sparkles from "@mui/icons-material/AutoAwesomeOutlined";
-import Hand from "@mui/icons-material/PanToolRounded";
+import Edit from "@mui/icons-material/Edit";
 import ErrorIcon from "@mui/icons-material/ErrorOutlineRounded";
-import File from "@mui/icons-material/InsertDriveFileOutlined";
-import Order from "@mui/icons-material/AssignmentOutlined";
-import Confirmation from "@mui/icons-material/AssignmentTurnedInOutlined";
-import Delivery from "@mui/icons-material/LocalShippingOutlined";
-import Invoice from "@mui/icons-material/ReceiptLongOutlined";
-import Advance from "@mui/icons-material/PendingActionsOutlined";
-import AdvanceTax from "@mui/icons-material/PaymentsOutlined";
-import FinalInvoice from "@mui/icons-material/CalculateOutlined";
-import Correction from "@mui/icons-material/DriveFileRenameOutline";
-import Receipt from "@mui/icons-material/ReceiptOutlined";
-import Other from "@mui/icons-material/DescriptionOutlined";
-import type { Library, RecognitionView } from "@open-accounting/cloud";
-import type { EvidenceKind, EvidenceState, Observation } from "@open-accounting/ontology";
+import Warning from "@mui/icons-material/WarningAmberRounded";
+import type { Library, RecognitionDifference, RecognitionView } from "@open-accounting/cloud";
+import type { EvidenceDocument, EvidenceKind, EvidenceState, Observation } from "@open-accounting/ontology";
+import { documentIcons } from "./documentIcons.js";
 import { labels } from "./EvidenceView.js";
 
-const icons = { pending: Pending, done: Sparkles, manual: Hand, error: ErrorIcon };
-export type Recognition = { status: keyof typeof icons; label: string };
+const icons = { pending: Pending, done: Sparkles, partial: Warning, manual: Edit, error: ErrorIcon };
+export type Recognition = { status: keyof typeof icons; label: string; differences?: RecognitionDifference[] };
+export function differencesLabel(count: number) {
+  return count + " " + (count === 1 ? "nesrovnalost" : count < 5 ? "nesrovnalosti" : "nesrovnalostí");
+}
 const errors = {
   unsupported: "Tento formát zatím neumíme rozpoznat",
   unconfigured: "Rozpoznávání pomocí AI není nastavené",
@@ -55,14 +49,20 @@ export function recognitionIndex(state: EvidenceState, library?: Library) {
       corrected.add(action.document);
   }
   const awaiting = (file: string) => !library || pending.has(file) || isPending(library.recognition[file]);
-  function recognition(id: string, files: string[]): Recognition | undefined {
+  function recognition({ id, files, unresolved, status }: EvidenceDocument): Recognition | undefined {
+    if (status === "archived") return;
     const file = originals.get(id);
-    const view = file && library?.recognition[file];
+    const view = file ? library?.recognition[file] : undefined;
     if (files.some(awaiting)) {
       return {
         status: "pending",
         label: view && view.status === "queued" ? "Čeká na rozpoznání" : "Probíhá rozpoznávání",
       };
+    }
+    if (unresolved?.length) {
+      const paths = new Set(unresolved);
+      const differences = view?.status === "recognized" ? view.comparison?.differences.filter((d) => paths.has(d.path)) : undefined;
+      return { status: "partial", label: differencesLabel(paths.size), differences };
     }
     if (corrected.has(id)) return { status: "manual", label: "Ručně upraveno" };
     if (!file) return;
@@ -81,25 +81,22 @@ export function recognitionCaption({ sellerName, buyerName, amount, currency }: 
   return [sellerName || buyerName, total].filter(Boolean).join(" · ");
 }
 
-export function recognitionSearch(view: RecognitionView) {
-  if (view.status !== "recognized") return view.classification && labels[view.classification.kind];
-  const { lines, ...fields } = view.data;
-  return [labels[fields.kind], ...Object.values(fields), ...(lines ?? []).flatMap(Object.values)].join(" ");
+// A library poll can finish before the form receives the updated evidence.
+export function completedScans(doc: EvidenceDocument, state: EvidenceState, library?: Library) {
+  return doc.files.flatMap((file) => {
+    const result = library?.recognition[file];
+    if (result?.status !== "recognized" || state.pendingFiles?.includes(file)) return [];
+    const data = result.comparison ? result.comparison.consensus : result.data;
+    return [{ file, at: result.at, ai: result.method === "ai", data }];
+  });
 }
 
-export const documentIcons = {
-  unknown: File,
-  order: Order,
-  "order-confirmation": Confirmation,
-  "delivery-note": Delivery,
-  invoice: Invoice,
-  advance: Advance,
-  "advance-tax": AdvanceTax,
-  final: FinalInvoice,
-  correction: Correction,
-  receipt: Receipt,
-  other: Other,
-} satisfies Record<EvidenceKind, typeof File>;
+export function recognitionSearch(doc: EvidenceDocument, state: EvidenceState, library?: Library) {
+  return completedScans(doc, state, library).map(({ data }) => {
+    const { lines, ...fields } = data;
+    return [labels[fields.kind ?? "unknown"], ...Object.values(fields), ...(lines ?? []).flatMap(Object.values)].join(" ");
+  });
+}
 
 export function DocumentIcon({ kind }: { kind: EvidenceKind }) {
   const Icon = documentIcons[kind];
@@ -140,6 +137,7 @@ const Title = styled("span")(({ theme }) => ({
     color: theme.palette.primary.main,
   },
   "& [data-recognition-icon=pending]": { color: theme.palette.text.secondary },
-  "& [data-recognition-icon=manual]": { color: "#147564" },
+  "& [data-recognition-icon=partial]": { color: "#ab6300" },
+  "& [data-recognition-icon=manual]": { color: theme.palette.action.active },
   "& [data-recognition-icon=error]": { color: theme.palette.error.main },
 }));

@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
 import { parseContract } from "@open-accounting/ontology";
-import { check, lock, Membership, User, subjectAccess, workspace, readEvidence, type EM, type Account } from "./db.js";
+import { check, lock, Membership, User, subjectAccess, workspace, readEvidence, removedEvidence, type EM, type Account } from "./db.js";
 import type { Actor, Role, TaskSnapshot, TaskDetail, TaskEntry, TaskProgress, WorkHeader } from "./api.js";
 import { AgentRow, TaskRow, TaskLog, human } from "./workTables.js";
 import { resolveTaskWork } from "./work.js";
@@ -66,6 +66,12 @@ export async function taskMembers(em: EM, account: Account, subject: string) {
 export function normalizeAssignees({ assignee, ...task }: TaskSnapshot) {
   return { ...task, assignees: task.assignees ?? (assignee ? [assignee] : []) };
 }
+// Filter current task views only. Timeline entries preserve the original source IDs.
+export async function filterTaskSources(em: EM, subject: string, tasks: TaskSnapshot[]) {
+  if (!tasks.some((task) => task.sources.length)) return;
+  const removed = await removedEvidence(em, subject);
+  for (const task of tasks) task.sources = task.sources.filter((id) => !removed.documents.has(id));
+}
 async function humanAssignees(tx: EM, subject: string, ids: string[]) {
   if (!ids.length) return [];
   const members = await tx.find(Membership, { subject, user: { $in: ids } });
@@ -122,6 +128,7 @@ async function taskDetail(
   check(!deleted || (deletionReceipt && allowed), 404, "not-found");
   const events = await em.find(TaskLog, { subject, task: id }, { orderBy: { seq: "asc" } });
   const task = { ...normalizeAssignees(row.data), number: row.taskNumber };
+  await filterTaskSources(em, subject, [task]);
   return {
     task,
     entries: events.map((e) => e.entry),
@@ -192,7 +199,7 @@ export function editTask(em: EM, account: Account, subject: string, input: unkno
     let sourceLabel = "";
     if ("sources" in a && "book" in ws) {
       const evidence = await readEvidence(tx, subject, ws.book);
-      const docs = a.sources.map((id) => evidence.documents.find((d) => d.id === id));
+      const docs = a.sources.map((id) => evidence.documents.find((d) => d.id === id && d.status !== "archived"));
       check(docs.every(Boolean), 422, "document-link");
       entry.sources = [...new Set(a.sources)];
       sourceLabel = docs[0]?.data.number || evidence.artifacts.find((f) => docs[0]?.files.includes(f.id))?.name || "";
@@ -243,6 +250,7 @@ export function editTask(em: EM, account: Account, subject: string, input: unkno
         case "comment":
         case "attach":
           task.sources = [...new Set([...task.sources, ...a.sources])];
+          if (task.sources.length > 64) await filterTaskSources(tx, subject, [task]);
           check(task.sources.length <= 64, 422, "document-over-limit");
           break;
         case "status":

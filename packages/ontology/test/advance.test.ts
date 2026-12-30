@@ -86,11 +86,12 @@ test("series respect prefixes, starting floors, historical maxima and exhaustion
   const series = defaultSeries();
   assert.equal(suggestNumber.run(both, "issuedAdvance", series), "260800002");
   assert.equal(suggestNumber.run(both, "receivedAdvance", series), "261800001");
-  series.issuedAdvance = { prefix: "ZV/", first: 17 };
+  const advance = series.find((rule) => rule.id === "issuedAdvance")!;
+  Object.assign(advance, { template: "ZV/{N:5}", first: 17, reset: "never" });
   assert.equal(suggestNumber.run(both, "issuedAdvance", series), "ZV/00017");
-  assert.ok(!NumberSeries.safeParse({ ...series, purchase: { ...series.invoice } }).success);
-  assert.ok(!NumberSeries.safeParse({ ...series, purchase: { prefix: " ", first: 1 } }).success);
-  series.issuedAdvance.first = 99999;
+  assert.ok(!NumberSeries.safeParse([...series, { ...advance, id: "copy" }]).success);
+  assert.ok(!NumberSeries.safeParse([...series, { ...advance, id: "empty", template: " " }]).success);
+  advance.first = 99999;
   const last = execute(both, { type: "advance", data: { ...request, number: "ZV/99999" } });
   assert.throws(() => suggestNumber.run(last, "issuedAdvance", series), { code: "number-series-exhausted" });
 });
