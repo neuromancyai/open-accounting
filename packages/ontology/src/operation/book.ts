@@ -2,12 +2,14 @@ import { nextNumber } from "./numbering.js";
 import { day, field, requireFact } from "../diagnostics.js";
 import { law } from "../statutes/index.js";
 import { czk, minor } from "../entity/money.js";
-import { issue } from "./issue.js";
+import { rebuildInvoice } from "./issue.js";
+import { ledgerAccountCode } from "./post.js";
 import { receive } from "./receive.js";
 import { settle, remainingPrincipal } from "./settle.js";
 import { periodAt, registerCompany } from "./subject.js";
 import { Book } from "../entity/book.js";
-import type { Account, Entry } from "../entity/journal.js";
+import type { chart, Entry, Line } from "../entity/journal.js";
+import { defaultPostingPresets, type PostingPreset } from "../entity/postingPreset.js";
 import type { Invoice, SaleItem, ReceivedInvoice } from "../entity/invoice.js";
 import type { Settlement } from "../entity/payment.js";
 
@@ -28,7 +30,7 @@ export const receivables = {
   id: "cz.claim.open-items",
   sources: [law.discharge, law.bank, law.overdue],
   run(book: Book, today: string): Receivable[] {
-    day(today, "today", false);
+    day(today, "today");
     const byInvoice = new Map<string, Settlement[]>();
     for (const receipt of book.receipts) {
       const group = byInvoice.get(receipt.invoiceId) ?? [];
@@ -72,12 +74,12 @@ export const totals = {
 export const postingPairs = {
   id: "cz.journal.pairs",
   sources: [law.doubleEntry, law.journal, law.accounts],
-  run(entry: Entry, accounts: Readonly<Record<Account, string>>) {
+  run(entry: Entry, accounts: Readonly<Record<keyof typeof chart, string>>) {
     const rows: { debit: string; credit: string; amount: string }[] = [];
     let debit = "",
       remaining = 0n;
     for (const line of entry.lines) {
-      const code = field(accounts[line.accountId], "accountId");
+      const code = ledgerAccountCode(line, accounts);
       const amount = minor(line.amount);
       requireFact(amount > 0n, "positive-posting");
       if (line.side === "debit") {
@@ -119,12 +121,33 @@ function agrees(expected: unknown, actual: unknown): boolean {
   return Object.entries(expected).every(([key, value]) => agrees(value, (actual as Record<string, unknown>)[key]));
 }
 
-/** Rebuild derived facts from persisted inputs. A consistency check cannot establish input authenticity. */
+// Older invoices stored one receivable and one net/VAT split per item kind.
+// Verify that original shape without rewriting any stored journal entries.
+function legacyLines(invoice: Invoice, entry: Entry): Line[] {
+  const groups = new Map<NonNullable<SaleItem["kind"]>, { net: bigint; vat: bigint }>();
+  for (const { kind, tax } of invoice.items) {
+    requireFact(kind, "invoice-inconsistent", invoice.id);
+    const group = groups.get(kind) ?? { net: 0n, vat: 0n };
+    group.net += minor(tax.net);
+    group.vat += minor(tax.vat);
+    groups.set(kind, group);
+  }
+  const lines: Line[] = [{ accountId: "receivable", side: "debit", amount: invoice.tax.gross }];
+  for (const [kind, group] of groups) {
+    lines.push({ accountId: kind, side: "credit", amount: czk(group.net) });
+    if (group.vat) lines.push({ accountId: "outputVat", side: "credit", amount: czk(group.vat) });
+  }
+  for (const { itemIndex, accountId, side, amount } of entry.lines)
+    if (itemIndex === undefined) lines.push({ accountId, side, amount });
+  return lines;
+}
+
+/** Rebuild against the referenced revisions, including retired presets. */
 export const verifyBook = {
   id: "cz.book.verify",
   schema: Book,
   sources: [law.doubleEntry, law.document, law.posting, law.discharge],
-  run(book: Book) {
+  run(book: Book, presetHistory: readonly PostingPreset[] = defaultPostingPresets()) {
     const company = registerCompany.run(book.company);
     const invoices: Invoice[] = [],
       receipts: Settlement[] = [];
@@ -151,14 +174,19 @@ export const verifyBook = {
       advances.push(expected);
     }
     for (const purchase of book.purchases ?? []) {
-      const expected = receive.run(atRegistration(purchase.recipient?.registry), purchase);
+      const expected = receive.run(atRegistration(purchase.recipient?.registry), purchase, presetHistory);
       // A non-payer can acquire a DIČ after saving the original recipient snapshot.
       if (purchase.recipient?.dic === "") expected.recipient.dic = "";
       requireFact(agrees(expected, purchase), "purchase-inconsistent", purchase.id);
       purchases.push(expected);
     }
     for (const invoice of book.invoices) {
-      const expected = issue.run(atRegistration(invoice.issuer?.registry), invoice);
+      const expected = rebuildInvoice(atRegistration(invoice.issuer?.registry), invoice, presetHistory);
+      if (!expected.entry)
+        requireFact(invoice.entry === undefined && invoice.postingAccounts === undefined, "invoice-inconsistent", invoice.id);
+      else if (invoice.entry && !invoice.postingPreset && !invoice.items.some((i) => i.postingPreset)
+        && invoice.entry.lines.every((l) => l.accountCode === undefined && l.itemIndex === undefined))
+        expected.entry.lines = legacyLines(expected, expected.entry);
       if (invoice.issuer?.dic === "" && periodAt(company, invoice.suppliedOn).vatStatus === "non-payer")
         expected.issuer.dic = "";
       requireFact(agrees(expected, { precision: "haler", ...invoice }), "invoice-inconsistent", invoice.id);
@@ -171,7 +199,12 @@ export const verifyBook = {
       supporting.push(expected);
     }
     for (const receipt of book.receipts) {
-      const expected = settle.run(rebuilt, receipt);
+      const expected = settle.run(rebuilt, receipt,
+        receipt.bankLedgerCode ? { bank: receipt.bankLedgerCode, bankAccounts: {} } : undefined,
+        receipt.bankAccountSnapshot ? [receipt.bankAccountSnapshot] : [],
+      );
+      if (receipt.entry.lines.every((l) => l.accountCode === undefined))
+        expected.entry.lines = expected.entry.lines.map(({ accountId, side, amount }) => ({ accountId, side, amount }));
       requireFact(agrees(expected, receipt), "settlement-inconsistent", receipt.id);
       receipts.push(expected);
     }

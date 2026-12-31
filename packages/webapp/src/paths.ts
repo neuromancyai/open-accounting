@@ -9,6 +9,7 @@ export const pages = {
   issuedAdvance: "Vydané zálohové faktury",
   receivedAdvance: "Přijaté zálohové faktury",
   people: "Kontakty",
+  journal: "Účetní deník",
 };
 export type Page = keyof typeof pages;
 export const segments = {
@@ -17,6 +18,7 @@ export const segments = {
   issuedAdvance: "invoices/issued-advances",
   receivedAdvance: "invoices/received-advances",
   people: "contacts",
+  journal: "journal",
 } satisfies Record<Page, string>;
 export const invoiceTabs = ["", "/items", "/postings", "/payments"] as const;
 export type AdvancePage = "issuedAdvance" | "receivedAdvance";

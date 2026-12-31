@@ -7,6 +7,7 @@ import { AdvanceRequest } from "./advance.js";
 import { ContactInput, type Contact } from "./party.js";
 import type { RegisteredBankAccount } from "./bankAccount.js";
 import type { Book } from "./book.js";
+import type { PostingDefaults, PostingPreset } from "./postingPreset.js";
 import type { NumberSeries } from "../operation/numbering.js";
 import { requiredText } from "./primitive.js";
 
@@ -41,6 +42,8 @@ export type WorkState = {
   evidence: EvidenceState;
   bankAccounts?: readonly RegisteredBankAccount[];
   series?: NumberSeries;
+  postingPresets?: readonly PostingPreset[];
+  postingDefaults?: PostingDefaults;
 };
 export type Effect = {
   operation: string;

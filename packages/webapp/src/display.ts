@@ -1,4 +1,4 @@
-import { chart, postingPairs, type Invoice, type Settlement } from "@open-accounting/ontology";
+import { czk, legacyPostingAccounts, minor, postingPairs, type Account, type Invoice, type Settlement } from "@open-accounting/ontology";
 
 export const money = (s: string) => {
   const [whole, part] = s.split(".");
@@ -7,19 +7,31 @@ export const money = (s: string) => {
 export const date = (d: string) => d.split("-").reverse().join(".");
 
 export const statuses = { unpaid: "Neuhrazeno", partial: "Částečně", paid: "Uhrazeno", late: "Po splatnosti" };
-// Novák s.r.o. sample chart, Globální nastavení → Daně → DPH.
-export function pairs(record: Invoice | Settlement) {
-  const accounts = {
-    ...chart,
-    receivable: "311000",
-    service: "602000",
-    goods: "604000",
-    bank: "221001",
-    roundingGain: "648000",
-    roundingLoss: "548000",
-    outputVat: "rate" in record && record.rate === "mixed"
-      ? chart.outputVat
-      : "rate" in record && record.rate === 12 ? "343012" : "343021",
-  };
-  return postingPairs.run(record.entry, accounts);
+type DisplayPair = { debit: string; credit: string; amount: string; kind: Account; items: number[] };
+
+export function pairs(record: Invoice | Settlement, groupItems = false) {
+  if (!record.entry) return [];
+  const legacyAccounts = legacyPostingAccounts(record);
+  const rows: DisplayPair[] = [];
+  const groups = new Map<string, DisplayPair>();
+  const credits = record.entry.lines.filter((l) => l.side === "credit");
+  for (const [index, pair] of postingPairs.run(record.entry, legacyAccounts).entries()) {
+    const { accountId: kind, itemIndex } = credits[index];
+    const row = { ...pair, kind, items: itemIndex === undefined ? [] : [itemIndex] };
+    if (!groupItems || itemIndex === undefined || !("items" in record)) {
+      rows.push(row);
+      continue;
+    }
+    // Keep different rates separate even if the preset posts both to the same account.
+    const key = [pair.debit, pair.credit, record.items[itemIndex].tax.rate, kind === "outputVat"].join("/");
+    const existing = groups.get(key);
+    if (existing) {
+      existing.items.push(itemIndex);
+      existing.amount = czk(minor(existing.amount) + minor(row.amount));
+    } else {
+      groups.set(key, row);
+      rows.push(row);
+    }
+  }
+  return rows;
 }

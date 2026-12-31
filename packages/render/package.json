@@ -5,6 +5,7 @@
   "private": true,
   "exports": {
     ".": "./dist/src/index.js",
+    "./isdoc": "./dist/src/isdoc.js",
     "./themes": "./dist/src/themes.js",
     "./pdf": "./dist/src/pdf.js"
   },

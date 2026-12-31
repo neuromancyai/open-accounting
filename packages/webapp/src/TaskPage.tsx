@@ -48,6 +48,8 @@ const kinds: Record<string, string> = {
   propose: "Návrh vazby",
   decide: "Posouzení vazby",
   issue: "Vydaná faktura",
+  "invoice-update": "Úprava faktury",
+  "invoice-delete": "Odstranění faktury",
   receive: "Přijatá faktura",
   settle: "Úhrada",
   advance: "Zálohová faktura",
@@ -517,6 +519,7 @@ function Impact({ effect, op, remove }: { effect: Effect; op?: WorkOperation; re
   const previous = effect.before as Record<string, string> | null;
   const fields = { name: "Název", seat: "Sídlo", ico: "IČO", dic: "DIČ", email: "E-mail" };
   const tax = data?.tax as { gross?: string; vat?: string } | undefined;
+  const payable = data?.supplierTotal ?? (data?.claim as { original?: string } | undefined)?.original ?? tax?.gross;
   return (
     <div className="impact">
       <div className="row">
@@ -526,7 +529,7 @@ function Impact({ effect, op, remove }: { effect: Effect; op?: WorkOperation; re
         </strong>
         {tax && (
           <b>
-            {tax.gross} Kč · DPH {tax.vat} Kč
+            {String(payable)} Kč · DPH {tax.vat} Kč
           </b>
         )}
         {remove && (

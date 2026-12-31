@@ -7,7 +7,7 @@ import { Alert, Button, Chip, DialogActions, DialogContent, DialogTitle, TableCe
 import { styled } from "@mui/material/styles";
 import Add from "@mui/icons-material/Add";
 import {
-  annualVatStatuses, declarationRequirements, Dic, filingPeriodOf, law, profile, VatDay, sameVatSettings, vatHistoryConflict, vatHistoryOf, VatSettings,
+  annualVatStatuses, declarationRequirements, Dic, filingPeriodOf, law, VatDay, sameVatSettings, vatHistoryConflict, vatHistoryOf, VatSettings,
   type VatHistoryChange, type VatPeriod,
 } from "@open-accounting/ontology";
 import { date } from "./display.js";
@@ -110,12 +110,12 @@ export function VatDialog({ previous, index, deleting, confirmFor, close }: Dial
   const prior = index === undefined ? undefined : previous[index - 1]?.from;
   const next = index === undefined ? undefined : previous[index + 1]?.from;
   const min = prior ? shiftDay(prior, 1) : undefined;
-  const max = next ? shiftDay(next, -1) : profile.through;
+  const max = next ? shiftDay(next, -1) : undefined;
   const schema = z.object({
     dic: z.string().optional(),
     keepFrom: z.string().optional(),
     from: initial ? z.null() : VatDay.refine((value) =>
-      (!min || value >= min) && value <= max &&
+      (!min || value >= min) && (!max || value <= max) &&
       !previous.some((p, i) => i !== index && p.from === value), "invalid-period"),
   }).and(VatSettings).transform(({ dic, keepFrom, ...input }, ctx): VatHistoryChange => {
     const rows = previous.filter((_, i) => i !== index);
@@ -124,7 +124,7 @@ export function VatDialog({ previous, index, deleting, confirmFor, close }: Dial
       // Preserve the later status in the same save, even when there are
       // already invoices which must keep their original tax treatment.
       if (initial && !confirmFor && keepFrom && original && !sameVatSettings(input, original)) {
-        if (!VatDay.safeParse(keepFrom).success || keepFrom > max)
+        if (!VatDay.safeParse(keepFrom).success || (max && keepFrom > max))
           ctx.addIssue({ code: "custom", path: ["keepFrom"], message: "invalid-period" });
         else rows.push({ ...original, from: keepFrom });
       }
@@ -170,13 +170,13 @@ export function VatDialog({ previous, index, deleting, confirmFor, close }: Dial
   const incompatible = rules && annual?.flatTax && !rules.allowFlatTax;
   const merged = change && change.periods.length < previous.length - (deleting ? 1 : 0);
   const midyearChange = change?.periods.some((p, i, rows) =>
-    p.from && p.from > profile.from && p.vatStatus === "payer" &&
+    p.from && !p.from.endsWith("-01-01") && p.vatStatus === "payer" &&
     (p.vatFilingPeriod === "quarterly" || rows[i - 1].vatStatus === "payer") &&
     !previous.some((old) => old.from === p.from && sameVatSettings(old, p)),
   );
   const dateError = errors.from?.message === "invalid-period"
     ? !original && previous.some(p => p.from === draft.from) ? "K tomuto datu už je stav DPH zadaný"
-      : "Vyberte datum " + (min ? "od " + date(min) + " " : "") + "do " + date(max)
+      : "Vyberte datum" + (min ? " od " + date(min) : "") + (max ? " do " + date(max) : "")
     : undefined;
   async function save(data: VatHistoryChange) {
     if (isLoading || incompatible || conflict) return;

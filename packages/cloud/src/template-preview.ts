@@ -1,9 +1,8 @@
-import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { Amount, Invoice, minor, parseContract } from "@open-accounting/ontology";
-import { assetMime, invoiceFields, RendererBusy, templateAsset } from "@open-accounting/render";
-import { renderPdf } from "@open-accounting/render/pdf";
-import { check, HttpError, processTemplate, subjectAccess, templateFile, type Account, type EM } from "./db.js";
+import { assetMime, invoiceFields, templateAsset } from "@open-accounting/render";
+import { check, HttpError, subjectAccess, templateFile, type Account, type EM } from "./db.js";
+import { invoicePdf, templatePage } from "./template-document.js";
 import { createTemplateTokens } from "./template-assets.js";
 
 export const assetPrefix = "/api/template-assets/";
@@ -42,34 +41,14 @@ export function createTemplatePreviews(origin: string) {
     if (remaining) check(minor(remaining) <= minor(invoice.claim.original), 422, "invalid-request");
     const files = await templateFile(em, company, templateId);
     const fields = invoiceFields(invoice, remaining, draft);
-    const { body } = await processTemplate(files, fields);
-
-    // Chromium receives a virtual origin with no live credentials or asset tokens.
-    const base = format === "pdf" ? "https://invoice.invalid/" : origin + assetPrefix + tokens.issue(company, templateId) + "/";
-    const nonce = randomBytes(18).toString("base64");
-    const policy = [
-      "sandbox allow-scripts", "default-src 'none'", "form-action 'none'", "object-src 'none'",
-      "frame-ancestors " + origin, "base-uri " + base, "script-src 'nonce-" + nonce + "' " + base,
-      "style-src 'nonce-" + nonce + "' " + base, "img-src data: " + base, "font-src " + base, "worker-src 'none'",
-    ].join("; ");
-    const data = JSON.stringify(fields).replace(/</g, "\\u003c");
-    const html = `<!doctype html><html lang="cs"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${draft ? "Náhled faktury" : "Faktura"}</title><base href="${base}">
-<script nonce="${nonce}">window.invoice=${data}</script>
-${draft ? `<style nonce="${nonce}">body:not(:has(.draft))::after { content: "NÁHLED"; position:fixed; top:43%; left:50%; transform:translateX(-50%) rotate(-32deg); color:rgba(90,90,90,.18); font:bold 27mm sans-serif; z-index:2147483647; pointer-events:none }</style>` : ""}
-</head><body>${body}</body></html>`;
     if (format === "pdf") {
-      try {
-        const bytes = await renderPdf({ html, policy, base, files });
-        return new Response(new Uint8Array(bytes), { headers: {
-          "content-type": "application/pdf", "cache-control": "no-store",
-        } });
-      } catch (error) {
-        if (error instanceof RendererBusy) throw new HttpError(503, "renderer-busy");
-        throw new HttpError(502, "pdf-render-failed");
-      }
+      const bytes = await invoicePdf(files, fields);
+      return new Response(new Uint8Array(bytes), { headers: {
+        "content-type": "application/pdf", "cache-control": "no-store",
+      } });
     }
+    const base = origin + assetPrefix + tokens.issue(company, templateId) + "/";
+    const { html, policy } = await templatePage(files, fields, base, origin);
     return new Response(html, { headers: {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": policy,

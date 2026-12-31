@@ -39,7 +39,7 @@ The landing page refreshes [year-to-date figures](packages/cloud/src/stats.ts) e
 
 The reporting period runs from January 1 through today in Prague time. Each account that signed in this year counts once across all subjects, including accounts with no invoices. Registration and recovery sign the user in automatically. Session refreshes and security settings changes do not count. The database keeps only the last successful sign-in time. For accounts created before this field existed, the upgrade uses the registration date as the first known sign-in. Earlier returning users may be missing until their next sign-in.
 
-Issued invoices contribute the original amount due on the date of issue. Received invoices contribute the gross amount on the date of receipt. Both registers count separately, even when two subjects record opposite sides of the same transaction. The figure measures invoice volume and excludes bank payments.
+Issued invoices contribute the original amount due on the date of issue. Received invoices contribute the supplier's payable total on the date of receipt, falling back to the gross amount. Both registers count separately, even when two subjects record opposite sides of the same transaction. The figure measures invoice volume and excludes bank payments.
 
 ## Workflows
 
@@ -56,7 +56,8 @@ Issued invoices contribute the original amount due on the date of issue. Receive
 - **Kontakty** searches by IČO, DIČ or name. New contacts require a registry match with an IČO. The first lookup of a Czech business saves a public ARES and VAT registry snapshot shared by all workspaces. Each workspace privately maintains its own contact people, bank accounts and comments. Saved documents keep the details used at the time. Received documents accept original PDFs up to 5 MiB.
 - **Nastavení → Číselné řady** lets you assign invoice types, preview templates and choose when counters reset.
 - In **Nastavení → Šablony dokumentů**, select a theme to preview it with editable sample data. **Stáhnout šablonu** downloads that theme without changing the company default. Owners can [customize and upload the ZIP](docs/ontology/invoicing.md#custom-invoice-templates) and choose **Nastavit jako výchozí**. The eye icon on an issued invoice previews the company's selected layout.
-- **Vydané faktury** supports invoice items, VAT, postings, bank payments and outstanding balances. Domestic non-payers issue without VAT. **Přijaté faktury** records supplier invoices with separate internal and supplier numbers. Both invoice directions support 12% and 21% VAT on one invoice, a single rate or no VAT for a non-payer. Purchase posting, payment and VAT deduction remain open.
+- **Vydané faktury** supports invoice items, VAT, postings, bank payments and outstanding balances. Issuance saves the invoice data. Open **Náhled faktury** to download a PDF using the current company template or an ISDOC file. Both use the original invoice amounts.
+- **Přijaté faktury** records supplier invoices with separate internal and supplier numbers, optional VAT amounts per rate and the supplier's payable total. Both directions accept fractional quantities with up to six decimal places, mixed 12% and 21% VAT, a single rate or no VAT for a non-payer. Purchase posting, payment and VAT deduction remain open.
 - **Insert** starts a document in any invoice register. Use **Ctrl K** for search and **F11** for the VAT calculator.
 
 ## Browser routes
@@ -73,7 +74,7 @@ Issued invoices contribute the original amount due on the date of issue. Receive
 |---|---|
 | [Ontology](packages/ontology/src/index.ts) | [Statutes](packages/ontology/src/statutes/), [Zod entities](packages/ontology/src/entity/), [operations](packages/ontology/src/operation/), [verification](packages/ontology/src/operation/book.ts) and [fixtures](packages/ontology/test/) |
 | [Intelligence](packages/intelligence/README.md) | [Document recognition](packages/intelligence/src/index.ts), [comparison of two independent transcriptions](packages/intelligence/src/comparison.ts), [local ISDOC reader](packages/intelligence/src/isdoc.ts) and [tests](packages/intelligence/test/) |
-| [Render](packages/render/README.md) | [Built-in themes](packages/render/themes/), Handlebars and ZIP rendering, template assets and PDF generation |
+| [Render](packages/render/README.md) | [Built-in themes](packages/render/themes/), Handlebars and ZIP rendering, template assets, PDF generation and [ISDOC export](packages/render/src/isdoc.ts) |
 | [Cloud](packages/cloud/src/index.ts) | [Elysia](https://elysiajs.com/integrations/node), [MikroORM entities and transactions](packages/cloud/src/db.ts), [passkeys](packages/cloud/src/auth.ts), [ARES](packages/cloud/src/ares.ts) and [tests](packages/cloud/test/) |
 | [Webapp](packages/webapp/src/App.tsx) | [Launcher](packages/webapp/src/Launcher.tsx), [React Hook Form onboarding](packages/webapp/src/Setup.tsx), [React and Material UI](packages/webapp/src/Agendas.tsx), [Redux Toolkit and RTK Query](packages/webapp/src/state.ts), [POHODA compatibility](packages/webapp/test/compatibility.test.ts) |
 

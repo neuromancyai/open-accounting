@@ -21,6 +21,7 @@ import {
   type EvidenceTarget,
 } from "../entity/evidence.js";
 import type { DocumentRow } from "./document.js";
+import { invoiceTotal } from "./invoiceTax.js";
 
 export function commercialRole(parties: Pick<Observation, "seller" | "buyer">, ico: string) {
   if (parties.seller === ico && parties.buyer === ico) return "internal";
@@ -555,7 +556,7 @@ export const processEvidence = {
             date: invoice.issuedOn,
             seller: source.seller,
             buyer: source.buyer,
-            amount: invoice.tax.gross,
+            amount: invoiceTotal(invoice),
           },
           [],
           source.id,

@@ -2,7 +2,7 @@ import { useWork } from "./WorkSession.js";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Dialog, DialogTitle, DialogActions } from "@mui/material";
 import { useBlocker, useNavigate } from "react-router";
-import type { Command } from "@open-accounting/ontology";
+import type { Command, Invoice, ReceivedInvoice } from "@open-accounting/ontology";
 import type { Workspace } from "@open-accounting/cloud";
 import { actions, api, useAppDispatch, type Scope } from "./state.js";
 import { errorText } from "./messages.js";
@@ -15,9 +15,11 @@ export function useDraft(
   file?: File,
   source?: { supplyId: string } | { evidenceId: string },
   previewBeforeIssue = false,
+  editing?: Invoice | ReceivedInvoice,
 ) {
   const session = useWork();
   const [send] = api.useCommandMutation({ selectFromResult: () => ({}) });
+  const [changeInvoice] = api.useChangeInvoiceMutation({ selectFromResult: () => ({}) });
   const [busy, work] = useState(false);
   const [error, report] = useState("");
   const dispatch = useAppDispatch();
@@ -40,7 +42,7 @@ export function useDraft(
     report("");
   };
   const sending = useRef(false);
-  const commit = async (command: Command) => {
+  const commit = async (command: Command, handleValidation?: (reason: unknown) => boolean) => {
     if (sending.current || completed.current) return;
     sending.current = true;
     work(true);
@@ -50,7 +52,13 @@ export function useDraft(
       if (retry.current?.key !== key || retry.current.file !== file)
         retry.current = { key, file, id: crypto.randomUUID() };
       if (session.id && file) throw { error: "work-file" };
-      const ws = session.id
+      let ws: Workspace;
+      if (editing) {
+        if (session.id || (command.type !== "issue" && command.type !== "receive")) throw { error: "invalid-request" };
+        ws = await changeInvoice({
+          scope, data: { type: "update", id: editing.id, revision: editing.revision ?? 1, command },
+        }).unwrap();
+      } else ws = session.id
         ? (await session.stage({ ...command, ...source }, retry.current.id)).workspace
         : await send({
             scope,
@@ -62,7 +70,9 @@ export function useDraft(
       void navigate(target, { replace: true });
       dispatch(
         actions.notify(
-          session.id
+          editing
+            ? "Změny faktury byly uloženy."
+            : session.id
             ? "Změna je součástí návrhu"
             : command.type === "settle"
               ? "Úhrada byla uložena."
@@ -74,7 +84,7 @@ export function useDraft(
     } catch (e) {
       if (e && typeof e === "object" && "status" in e && (e.status === 401 || e.status === 403))
         dispatch(api.util.invalidateTags(["Session", "Workspace"]));
-      report(errorText(e));
+      if (!handleValidation?.(e)) report(errorText(e));
     } finally {
       sending.current = false;
       work(false);

@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { requiredText, DateOnly, ProfileDay, Ico, Dic } from "./entity/primitive.js";
+import { requiredText, DateOnly, Ico, Dic } from "./entity/primitive.js";
 import { limits } from "./parameters.js";
 
 export const diagnosticCodes = [
@@ -9,11 +9,26 @@ export const diagnosticCodes = [
   "invalid-ico",
   "missing-period",
   "unknown-account",
+  "invalid-posting-account",
+  "same-posting-account",
+  "posting-preset-changed",
+  "duplicate-posting-preset",
+  "missing-posting-preset",
+  "posting-default-conflict",
+  "posting-defaults-changed",
+  "invalid-ledger-account-type",
+  "duplicate-ledger-account",
+  "ledger-account-changed",
+  "ledger-account-in-use",
+  "inactive-ledger-account",
+  "invalid-receivable-account",
   "invalid-side",
   "positive-posting",
   "duplicate-invoice",
   "duplicate-advance",
   "invalid-variable-symbol",
+  "invalid-constant-symbol",
+  "invalid-specific-symbol",
   "advance-inconsistent",
   "invalid-series",
   "duplicate-series",
@@ -55,7 +70,6 @@ export const diagnosticCodes = [
   "required-text",
   "text-too-long",
   "invalid-date",
-  "outside-profile",
   "invalid-czk",
   "negative-czk",
   "unsupported-posting-shape",
@@ -181,12 +195,8 @@ export function report(ctx: z.core.ParsePayload, code: DiagnosticCode, path: (st
   ctx.issues.push({ code: "custom", input: ctx.value, path, message: code, params: { ruleId }, continue: true });
 }
 
-export function day(value: string, key: string, withinPeriod = true) {
-  const result = (withinPeriod ? ProfileDay : DateOnly).safeParse(value);
-  if (!result.success)
-    throw new ContractError(
-      result.error.issues[0].message === "outside-profile" ? "outside-profile" : "invalid-date",
-      key,
-    );
+export function day(value: string, key: string) {
+  const result = DateOnly.safeParse(value);
+  if (!result.success) throw new ContractError("invalid-date", key);
   return result.data;
 }

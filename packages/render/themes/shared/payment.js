@@ -2,14 +2,17 @@ import qrcode from "./qrcode.js";
 
 function paymentQr(invoice, ink) {
   const { method, iban, amount, currency } = invoice.payment;
-  const vs = invoice.variableSymbol || "";
+  const { variableSymbol: vs = "", constantSymbol: ks = "", specificSymbol: ss = "" } = invoice;
   if (
     method !== "transfer" || currency !== "CZK" || !/^CZ\d{22}$/.test(iban) ||
     !/^\d+(\.\d{1,2})?$/.test(amount) || amount.length > 10 || Number(amount) <= 0 ||
-    !/^\d{0,10}$/.test(vs)
+    !/^\d{0,10}$/.test(vs) || !/^\d{0,4}$/.test(ks) || !/^\d{0,10}$/.test(ss)
   ) return "";
 
-  const payment = `SPD*1.0*ACC:${iban}*AM:${amount}*CC:${currency}*` + (vs ? `X-VS:${vs}*` : "");
+  const payment = `SPD*1.0*ACC:${iban}*AM:${amount}*CC:${currency}*`
+    + (vs ? `X-VS:${vs}*` : "")
+    + (ks ? `X-KS:${ks}*` : "")
+    + (ss ? `X-SS:${ss}*` : "");
   const code = qrcode(0, "M");
   code.addData(payment, "Alphanumeric");
   code.make();

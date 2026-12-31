@@ -1,4 +1,6 @@
 import type { Book } from "../entity/book.js";
+import type { Invoice, ReceivedInvoice } from "../entity/invoice.js";
+import { invoiceTotal } from "./invoiceTax.js";
 import { ContactInput, type Contact, type Party } from "../entity/party.js";
 import { bankAccountKey, type RegisteredBankAccount } from "../entity/bankAccount.js";
 import { SupportingInput, type SupportingDocument, type Direction, type DocumentKind } from "../entity/document.js";
@@ -36,16 +38,21 @@ export const saveContact = {
   },
 } as const;
 
-// Pin links on the newly created record only. Replay never consults today's registries.
+// An unchanged link on an edited invoice keeps its original snapshot.
 export function pinDocumentLinks(
   party: Party,
   direction: Direction,
   payment: { bankAccount?: string; bankAccountId?: string; bankAccountSnapshot?: RegisteredBankAccount },
   contacts: readonly Contact[],
   ownAccounts: readonly RegisteredBankAccount[],
+  previous?: Invoice | ReceivedInvoice,
 ) {
+  const original = previous && ("buyer" in previous ? previous.buyer : previous.supplier);
+  const sameContact = original && original.contactId === party.contactId &&
+    original.contactRevision === party.contactRevision && original.name === party.name &&
+    original.seat === party.seat && original.ico === party.ico && original.dic === party.dic;
   const contact = party.contactId ? contacts.find((c) => c.id === party.contactId) : undefined;
-  if (party.contactId || party.contactRevision) {
+  if (!sameContact && (party.contactId || party.contactRevision)) {
     requireFact(
       contact && contact.name === party.name && contact.seat === party.seat &&
         contact.ico === party.ico && contact.dic === party.dic &&
@@ -56,6 +63,11 @@ export function pinDocumentLinks(
     party.contactRevision = contact.revision ?? 1;
   }
   if (!payment.bankAccountId) return contact;
+  if ((direction === "issued" || sameContact) && previous?.bankAccountSnapshot &&
+    previous.bankAccountId === payment.bankAccountId && previous.bankAccount === payment.bankAccount) {
+    payment.bankAccountSnapshot = previous.bankAccountSnapshot;
+    return { contact, bankAccount: previous.bankAccountSnapshot };
+  }
   const registry = direction === "issued" ? ownAccounts : contact?.bankAccounts;
   const bankAccount = registry?.find((a) => a.id === payment.bankAccountId);
   const key = payment.bankAccount && bankAccountKey(payment.bankAccount);
@@ -208,6 +220,8 @@ export type DocumentRow = {
   amount: string;
   document?: string;
   variableSymbol?: string;
+  constantSymbol?: string;
+  specificSymbol?: string;
   bankAccount?: string;
   bankAccountId?: string;
   description: string;
@@ -223,8 +237,10 @@ export function documentRows(book: Book): DocumentRow[] {
       party: i.buyer,
       date: i.issuedOn,
       dueOn: i.dueOn,
-      amount: i.claim.original,
+      amount: invoiceTotal(i),
       variableSymbol: i.variableSymbol,
+      constantSymbol: i.constantSymbol,
+      specificSymbol: i.specificSymbol,
       bankAccount: i.bankAccount,
       bankAccountId: i.bankAccountId,
       description: i.items.map((r) => r.description).join(", "),
@@ -238,9 +254,11 @@ export function documentRows(book: Book): DocumentRow[] {
       party: p.supplier,
       date: p.receivedOn,
       dueOn: p.dueOn,
-      amount: p.tax.gross,
+      amount: invoiceTotal(p),
       document: p.document,
       variableSymbol: p.variableSymbol,
+      constantSymbol: p.constantSymbol,
+      specificSymbol: p.specificSymbol,
       bankAccount: p.bankAccount,
       bankAccountId: p.bankAccountId,
       description: p.lines?.map((l) => l.description).join(", ") ?? p.description,

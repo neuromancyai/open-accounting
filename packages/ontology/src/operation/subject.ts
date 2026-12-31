@@ -86,9 +86,12 @@ function checkDates(ctx: z.core.ParsePayload, periods: readonly VatPeriod[], fie
   });
 }
 
-// Only periods overlapping the book year affect annual income-tax choices.
+// History may extend either side of the year covered by the annual declaration.
 export function annualVatStatuses(periods: readonly VatPeriod[]) {
-  return periods.filter((_, i) => (periods[i + 1]?.from ?? profile.through) > profile.from).map((p) => p.vatStatus);
+  return periods.filter(({ from }, i) => {
+    const next = periods[i + 1]?.from;
+    return (!from || from <= profile.through) && (!next || next > profile.from);
+  }).map((p) => p.vatStatus);
 }
 
 // Ordering and one annual regime are constraints of this calendar-year profile.

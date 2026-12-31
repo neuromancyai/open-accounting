@@ -8,7 +8,7 @@ import Add from "@mui/icons-material/Add";
 import Warning from "@mui/icons-material/WarningAmberRounded";
 import { useOutletContext } from "react-router";
 import {
-  NumberRule, NumberSeries, documentTypeToken, numberedKinds, previewSeries, profile, suggestedReset,
+  NumberRule, NumberSeries, documentTypeToken, numberedKinds, previewSeries, suggestedReset,
   type Book, type NumberedKind,
 } from "@open-accounting/ontology";
 import { kinds } from "./documentForm.js";
@@ -101,9 +101,8 @@ function SeriesType({ kind }: { kind: NumberedKind }) {
 type DialogState = { original?: NumberRule; deleting?: boolean };
 
 export function DocumentSettings() {
-  const { today, workspace: { documents: { series }, book } } = useOutletContext<Context>();
+  const { today: date, workspace: { documents: { series }, book } } = useOutletContext<Context>();
   const [dialog, open] = useState<DialogState>();
-  const date = today < profile.from ? profile.from : today > profile.through ? profile.through : today;
   return (
     <Content>
       <PageHeading>

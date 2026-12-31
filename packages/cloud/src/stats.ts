@@ -3,8 +3,7 @@ import type { EM } from "./db.js";
 
 const prague = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Prague" });
 
-// Match the dashboard's two registers: purchases use receivedOn and tax.gross,
-// issued invoices use issuedOn and claim.original (including invoice rounding).
+// Match the original payable in each register, including supplier adjustments.
 // Only aggregates leave the database. Keep the CZK sum decimal all the way to the browser.
 export async function publicStats(em: EM, now: number): Promise<PublicStats> {
   const today = prague.format(now);
@@ -15,7 +14,7 @@ export async function publicStats(em: EM, now: number): Promise<PublicStats> {
     `SELECT (SELECT COUNT(*) FROM account_user WHERE last_login_at BETWEEN ? AND ?) AS users,
             COUNT(*) AS invoices,
             CAST(COALESCE(SUM(CAST(
-              COALESCE(JSON_VALUE(result, '$.claim.original'), JSON_VALUE(result, '$.tax.gross'))
+              COALESCE(JSON_VALUE(result, '$.claim.original'), JSON_VALUE(result, '$.supplierTotal'), JSON_VALUE(result, '$.tax.gross'))
               AS DECIMAL(38, 2))), 0.00) AS CHAR) AS totalCzk
        FROM book_record
       WHERE (source LIKE 'invoice/%' OR source LIKE 'purchase/%')

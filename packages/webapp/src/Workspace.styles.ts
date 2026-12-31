@@ -26,7 +26,7 @@ export const WorkspaceLayout = styled("div")({
     whiteSpace: "nowrap",
   },
   "@media (max-width: 720px)": { height: "auto", minHeight: "100dvh" },
-  "&:has([data-view=documents], [data-contact-actions], [data-view=inbox], [data-view=contact], [data-document-editor][data-direction])": { height: "100dvh", minHeight: 0 },
+  "&:has([data-view=documents], [data-view=journal], [data-contact-actions], [data-view=inbox], [data-view=contact], [data-document-editor][data-direction])": { height: "100dvh", minHeight: 0 },
   "& main > .heading": { margin: "24px 30px 0" },
   [compact]: { "& main > .heading": { margin: "16px 16px 0" } },
   "@media (max-width: 760px)": { "& main > .heading": { margin: "12px 12px 0" } },

@@ -53,6 +53,8 @@ export const fieldLabels = {
   tax: "Daň",
   taxableOn: "Datum zdanitelného plnění",
   variableSymbol: "Variabilní symbol",
+  constantSymbol: "Konstantní symbol",
+  specificSymbol: "Specifický symbol",
   bankAccount: "Číslo účtu / IBAN",
   issuer: "IČO vystavitele",
   recipient: "IČO příjemce",

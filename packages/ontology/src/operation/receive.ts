@@ -1,10 +1,12 @@
 import { documentNumberTaken, sameParty } from "./document.js";
 import { minor, czk } from "../entity/money.js";
+import { invoiceLineNet } from "../entity/quantity.js";
 import { parseContract, requireFact } from "../diagnostics.js";
 import { law } from "../statutes/index.js";
 import { domesticSaleTax } from "../statutes/2004-235.js";
-import { InvoiceDetails, Purchase, type PurchaseLine, type ReceivedInvoice, type SaleRate } from "../entity/invoice.js";
+import { InvoiceDetails, Purchase, type PurchaseLine, type ReceivedInvoice, type SaleRate, type SupplierAmounts } from "../entity/invoice.js";
 import type { Book } from "../entity/book.js";
+import { resolvePostingPreset, type PostingPreset } from "../entity/postingPreset.js";
 import { tradingIdentity } from "./subject.js";
 import { invoiceLineRate, invoiceTaxTotal } from "./invoiceTax.js";
 
@@ -16,10 +18,9 @@ const Incoming = Purchase.refine((p) => p.rate === null || !!p.supplier.dic, {
   error: "purchase-dates",
 });
 function lineNet(line: PurchaseLine) {
-  requireFact(Number.isSafeInteger(line.quantity) && line.quantity > 0, "invalid-quantity", "quantity");
-  const price = minor(line.unitNet);
-  requireFact(price > 0n, "positive-amount", "unitNet");
-  return price * BigInt(line.quantity);
+  const net = invoiceLineNet(minor(line.unitNet), line.quantity);
+  requireFact(net > 0n, "positive-amount", "unitNet");
+  return net;
 }
 export function purchaseNet(lines: readonly PurchaseLine[]) {
   return czk(lines.reduce((sum, line) => sum + lineNet(line), 0n));
@@ -42,17 +43,38 @@ export function purchaseTax({ lines, net, rate, suppliedOn }: Pick<Purchase, "li
   requireFact(tax.net === czk(minor(net)), "purchase-inconsistent", "net");
   return tax;
 }
+// Use the supplier's VAT per rate when provided. Keep any difference in the final
+// payable separate from both the tax base and the tax charged.
+export function purchaseAmounts(calculated: ReceivedInvoice["tax"], { supplierVat, supplierTotal }: SupplierAmounts = {}) {
+  let tax = calculated;
+  if (supplierVat) {
+    const parts = calculated.rate === "mixed" ? calculated.breakdown : [calculated];
+    for (const rate of [12, 21] as const) {
+      requireFact(supplierVat[rate] === undefined || parts.some((p) => p.rate === rate), "unsupported-rate", "supplierVat");
+    }
+    tax = invoiceTaxTotal(calculated.rate, parts.map((p) => {
+      const vat = p.rate === null ? undefined : supplierVat[p.rate];
+      return vat === undefined ? p : { ...p, vat };
+    }));
+  }
+  const total = minor(supplierTotal ?? tax.gross);
+  requireFact(total > 0n, "positive-amount", "supplierTotal");
+  return { tax, total: czk(total), difference: total - minor(tax.gross) };
+}
 /** Evidence only. Receiving a document does not establish entitlement to deduct VAT. */
 export const receive = {
   id: "cz.purchase.receive",
   sources: [law.document, law.details, law.calculation, law.rate, law.domesticExemption],
   schema: Incoming,
-  run(book: Book, data: Purchase): ReceivedInvoice {
-    const recipient = tradingIdentity(book.company);
+  run(book: Book, data: Purchase, presets: readonly PostingPreset[] = [], previous?: ReceivedInvoice): ReceivedInvoice {
+    const recipient = previous?.recipient ?? tradingIdentity(book.company);
     data = parseContract(Incoming, data, "cz.purchase.receive");
+    if (data.postingPreset) resolvePostingPreset(presets, data.postingPreset, "received");
+    for (const line of data.lines ?? [])
+      if (line.postingPreset) resolvePostingPreset(presets, line.postingPreset, "received");
     const { supplier, number, document, description, issuedOn, suppliedOn, receivedOn, dueOn } = data;
     const rows = book.purchases ?? [];
-    const tax = purchaseTax(data);
+    const { tax, total } = purchaseAmounts(purchaseTax(data), data);
     requireFact(!documentNumberTaken(book, "received", "invoice", data), "duplicate-purchase", "number");
     requireFact(
       !book.supporting?.some(
@@ -65,7 +87,11 @@ export const receive = {
       number,
       document,
       recipient,
+      ...(data.postingPreset && { postingPreset: data.postingPreset }),
+      ...(data.vatClassification && { vatClassification: data.vatClassification }),
       ...(data.lines && { lines: data.lines }),
+      ...(data.supplierVat && { supplierVat: data.supplierVat }),
+      ...(data.supplierTotal !== undefined && { supplierTotal: total }),
       ...InvoiceDetails.parse(data),
       supplier,
       description,

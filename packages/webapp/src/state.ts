@@ -6,6 +6,7 @@ import { useDispatch, useSelector } from "react-redux";
 import type {
   Context,
   ContactHistoryEntry,
+  PostingPresetHistoryEntry,
   RegistryPreview,
   Api,
   Library,
@@ -207,6 +208,21 @@ export const api = createApi({
     updateDocuments: build.mutation<Workspace, { scope: Scope; data: Api["documents"][0] }>({
       query: ({ scope, data }) => post(`companies/${scope.company}/documents`, data, scope.username),
     }),
+    updateLedgerAccount: build.mutation<Api["chart-of-accounts"][1], { scope: Scope; change: Api["chart-of-accounts"][0] }>({
+      query: ({ scope, change }) => post(`companies/${scope.company}/chart-of-accounts`, change, scope.username),
+      invalidatesTags: (result, error) => result || error?.status === 409 ? ["Workspace"] : [],
+    }),
+    updatePostingPreset: build.mutation<Api["posting-presets"][1], { scope: Scope; change: Api["posting-presets"][0] }>({
+      query: ({ scope, change }) => post(`companies/${scope.company}/posting-presets`, change, scope.username),
+      invalidatesTags: (result, error) => result || error?.status === 409 ? ["Workspace"] : [],
+    }),
+    postingPresetHistory: build.query<PostingPresetHistoryEntry[], { scope: Scope; id: string }>({
+      query: ({ scope, id }) => ({
+        url: `companies/${scope.company}/posting-presets/${encodeURIComponent(id)}/history`,
+        headers: identity(scope.username),
+      }),
+      providesTags: ["Workspace"],
+    }),
     updateRegistration: build.mutation<Workspace, { scope: Scope; data: Registration }>({
       query: ({ scope, data }) => post(`companies/${scope.company}/registration`, data, scope.username),
     }),
@@ -218,6 +234,10 @@ export const api = createApi({
     }),
     lookup: build.mutation<RegistrySuggestion, { username: string; ico: string }>({
       query: ({ username, ico }) => post("ares", { ico }, username),
+    }),
+    changeInvoice: build.mutation<Workspace, { scope: Scope; data: Api["invoices"][0] }>({
+      query: ({ scope, data }) => post(`companies/${scope.company}/invoices`, data, scope.username),
+      invalidatesTags: (result) => result ? ["Library", "Evidence", "Work"] : [],
     }),
     command: build.mutation<Workspace, { scope: Scope; data: Mutation }>({
       query: ({ scope, data }) =>

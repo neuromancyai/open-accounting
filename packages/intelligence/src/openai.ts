@@ -144,6 +144,8 @@ export function createOpenAIReader(env: NodeJS.ProcessEnv, request: typeof fetch
           "issuerVatId and recipientVatId. Never derive IČO from a VAT ID. Use date for issue date. " +
           "Use ISO dates, currency code, decimal strings, gross totals for amount, unitNet excluding tax and percentage rate. " +
           "Use number for this document's number and orderReference for the buyer's purchase order number. " +
+          "Copy only explicit payment symbols (VS, KS, SS) into variableSymbol, constantSymbol and specificSymbol. " +
+          "Keep leading zeros and return null for missing symbols. " +
           "For bankAccount transcribe only the explicit payment destination. Prefer the Czech account with " +
           "prefix if present and /bank code, otherwise use the printed IBAN. Keep leading zeros. " +
           "Never use the payer's account or combine different instructions. Return null if ambiguous or incomplete. " +

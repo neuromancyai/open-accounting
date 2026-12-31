@@ -5,7 +5,8 @@ import { styled } from "@mui/material/styles";
 import Download from "@mui/icons-material/FileDownloadOutlined";
 import Back from "@mui/icons-material/ArrowBackRounded";
 import Done from "@mui/icons-material/Check";
-import type { Invoice } from "@open-accounting/ontology";
+import { bankAccountKey, type Invoice } from "@open-accounting/ontology";
+import { renderIsdoc } from "@open-accounting/render/isdoc";
 import type { Context } from "./Workspace.js";
 import type { Scope } from "./state.js";
 import { useWork } from "./WorkSession.js";
@@ -13,19 +14,18 @@ import { saveBlob, templateUrl } from "./DocumentFiles.js";
 import { LoaderButton } from "./LoaderButton.js";
 
 const Frame = styled("iframe")({ display: "block", width: "100%", height: "100%", border: 0 });
-const filename = (i: Invoice, draft: boolean) =>
-  (draft ? "Nahled-" : "") + "Faktura-" + i.number.replace(/[^\p{L}\p{N}._-]/gu, "-") + ".pdf";
+const filename = (i: Invoice, draft: boolean, extension = "pdf") =>
+  (draft ? "Nahled-" : "") + "Faktura-" + i.number.replace(/[^\p{L}\p{N}._-]/gu, "-") + "." + extension;
 const failed = "PDF se nepodařilo vytvořit. Zkuste to prosím znovu.";
 
-async function requestPdf(scope: Scope, template: string, invoice: Invoice, { draft, remaining, signal }: {
+async function requestPdf(scope: Scope, template: string, invoice: Invoice, { draft, signal }: {
   draft: boolean;
-  remaining?: string;
   signal?: AbortSignal;
 }) {
   const response = await fetch(templateUrl(scope, template, "preview.pdf"), {
     method: "POST",
     headers: { "content-type": "application/json", "x-accounting": "1", "x-accounting-user": scope.username },
-    body: JSON.stringify({ invoice, remaining, draft }),
+    body: JSON.stringify({ invoice, draft }),
     signal,
   });
   if (!response.ok) throw new Error(failed);
@@ -36,7 +36,7 @@ async function requestPdf(scope: Scope, template: string, invoice: Invoice, { dr
 }
 
 export function PdfDialog({
-  title, filename, file, onClose, busy, error, action, backLabel = "Zavřít",
+  title, filename, file, onClose, busy, error, warning, action, backLabel = "Zavřít",
 }: {
   title: string;
   filename: string;
@@ -44,6 +44,7 @@ export function PdfDialog({
   onClose: () => void;
   busy?: boolean;
   error?: string;
+  warning?: string;
   action?: ReactNode;
   backLabel?: string;
 }) {
@@ -85,6 +86,7 @@ export function PdfDialog({
         {action}
       </DialogActions>
       {error && <Alert severity="error">{error}</Alert>}
+      {warning && <Alert severity="warning">{warning}</Alert>}
       <DialogContent dividers sx={{ p: 0, bgcolor: "background.default" }}>
         {!current ? (
           !error && <LinearProgress aria-label="Příprava náhledu" />
@@ -101,9 +103,10 @@ export function PdfDialog({
 }
 
 export function InvoicePdf({
-  invoice, onClose, onIssue, busy, error,
+  invoice, editing, onClose, onIssue, busy, error,
 }: {
   invoice: Invoice;
+  editing?: boolean;
   onClose: () => void;
   onIssue: () => void;
   busy: boolean;
@@ -113,6 +116,7 @@ export function InvoicePdf({
   const session = useWork();
   const theme = documents.templateId ?? documents.layout;
   const [preview, setPreview] = useState<{ invoice: Invoice; theme: string; file?: Blob }>();
+  const missingAccount = invoice.paymentMethod === "transfer" && !bankAccountKey(invoice.bankAccount ?? "");
   const current = preview?.invoice === invoice && preview.theme === theme ? preview : undefined;
   useEffect(() => {
     const controller = new AbortController();
@@ -131,40 +135,54 @@ export function InvoicePdf({
       onClose={onClose}
       busy={busy}
       error={current && !current.file ? failed : error}
+      warning={[
+        editing && "Upravujete vystavenou fakturu. Zkontrolujte, zda ji už odběratel nedostal. Původní verze zůstane v historii.",
+        missingAccount && (invoice.bankAccount ? "Zkontrolujte formát bankovního účtu pro platbu převodem"
+          : "U platby převodem chybí bankovní účet"),
+      ].filter(Boolean).join(" ")}
       backLabel="Zpět k úpravám"
       action={
         <LoaderButton type="button" loading={busy} disabled={!current?.file} startIcon={<Done />} onClick={onIssue}>
-          {session.id ? "Uložit do návrhu" : "Vystavit fakturu"}
+          {editing ? "Uložit změny" : session.id ? "Uložit do návrhu" : "Vystavit fakturu"}
         </LoaderButton>
       }
     />
   );
 }
 
-export function InvoiceDownload({ template, invoice, remaining, draft }: {
+export function InvoiceDownloads({ template, invoice, draft }: {
   template: string;
   invoice: Invoice;
-  remaining: string;
   draft: boolean;
 }) {
   const { scope } = useOutletContext<Context>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
-  const download = async () => {
-    setBusy(true);
-    setError(false);
+  const [busy, setBusy] = useState<"pdf" | "isdoc">();
+  const [error, setError] = useState("");
+  const download = async (format: "pdf" | "isdoc") => {
+    setBusy(format);
+    setError("");
     try {
-      saveBlob(await requestPdf(scope, template, invoice, { draft, remaining }), filename(invoice, draft));
+      const file = format === "pdf"
+        ? await requestPdf(scope, template, invoice, { draft })
+        : new Blob([await renderIsdoc(invoice)], { type: "application/xml;charset=utf-8" });
+      saveBlob(file, filename(invoice, draft, format));
     } catch {
-      setError(true);
+      setError(format === "pdf" ? failed : "Soubor ISDOC se nepodařilo vytvořit");
     } finally {
-      setBusy(false);
+      setBusy(undefined);
     }
   };
   return (
     <>
-      <Button loading={busy} startIcon={<Download />} onClick={download}>Stáhnout PDF</Button>
-      {error && <Alert severity="error">{failed}</Alert>}
+      <Button loading={busy === "pdf"} disabled={!!busy} startIcon={<Download />} onClick={() => download("pdf")}>
+        Stáhnout PDF
+      </Button>
+      {!draft && (
+        <Button loading={busy === "isdoc"} disabled={!!busy} startIcon={<Download />} onClick={() => download("isdoc")}>
+          Stáhnout ISDOC
+        </Button>
+      )}
+      {error && <Alert severity="error">{error}</Alert>}
     </>
   );
 }

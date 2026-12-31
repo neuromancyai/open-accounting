@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Amount, ProfileDay } from "./primitive.js";
+import { PostingAccount } from "./postingPreset.js";
 export const chart = {
   bank: "221",
   receivable: "311",
@@ -10,7 +11,7 @@ export const chart = {
   roundingLoss: "548",
 } as const;
 
-export type Account = keyof typeof chart;
+export type Account = keyof typeof chart | "revenue";
 const Side = z.enum(["debit", "credit"], { error: "invalid-side" });
 export const PostingLine = z
   .object({
@@ -28,9 +29,14 @@ export const JournalEntry = z
   .readonly();
 export type JournalEntry = z.infer<typeof JournalEntry>;
 export const Line = z.object({
-  accountId: z.enum(Object.keys(chart) as [Account, ...Account[]], { error: "unknown-account" }),
+  accountId: z.enum(["revenue", ...Object.keys(chart) as (keyof typeof chart)[]], { error: "unknown-account" }),
+  // Historical entries have only the account role. New postings pin the actual code.
+  accountCode: PostingAccount.optional(),
+  itemIndex: z.int().nonnegative().optional(),
   side: Side,
   amount: Amount,
+}).refine((line) => line.accountId !== "revenue" || !!line.accountCode, {
+  path: ["accountCode"], error: "invalid-posting-account",
 });
 export type Line = z.infer<typeof Line>;
 export const Entry = z.object({

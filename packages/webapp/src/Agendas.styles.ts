@@ -81,8 +81,6 @@ export const InvoiceFacts = styled("div")({
   },
   "& .balance": { textAlign: "right", marginTop: 4 },
   "& .balance strong": { fontSize: 21, lineHeight: 1.4, margin: "0 0 8px", letterSpacing: -0.5 },
-  "& .balance .tinted": { padding: "5px 13px", backgroundColor: "#eeedff", fontSize: 13 },
-  "& .balance .tinted:hover": { backgroundColor: "#e3e1ff" },
   [compact]: { padding: "12px 0" },
   "@media (max-width: 1050px)": {
     gridTemplateColumns: "1.2fr 1fr 1fr 1fr",

@@ -31,7 +31,7 @@ const headerFields = new Map([
   ["Note", "note"],
 ]);
 const paymentPath = "PaymentMeans/Payment/Details";
-const paymentFields = new Set(["PaymentDueDate", "VariableSymbol", "ID", "BankCode", "IBAN"]);
+const paymentFields = new Set(["PaymentDueDate", "VariableSymbol", "ConstantSymbol", "SpecificSymbol", "ID", "BankCode", "IBAN"]);
 const linePath = "InvoiceLines/InvoiceLine";
 const lineFields = new Map([
   ["Item/Description", "description"],
@@ -76,10 +76,13 @@ export function isdoc(contents: Buffer): PassResult {
       } else if (field === paymentPath) {
         // ID and BankCode are siblings in one payment. Never join separate payments or use alternate accounts.
         if (Object.keys(payment).length) {
-          const { ID, BankCode, IBAN, PaymentDueDate: dueOn, VariableSymbol: variableSymbol } = payment;
+          const {
+            ID, BankCode, IBAN, PaymentDueDate: dueOn,
+            VariableSymbol: variableSymbol, ConstantSymbol: constantSymbol, SpecificSymbol: specificSymbol,
+          } = payment;
           const bankAccount = ID && BankCode && (!IBAN || /^CZ/i.test(IBAN)) ? ID + "/" + BankCode : IBAN;
           // A single observation can only represent values shared by all payment instructions.
-          for (const [key, text] of Object.entries({ dueOn, variableSymbol, bankAccount })) {
+          for (const [key, text] of Object.entries({ dueOn, variableSymbol, constantSymbol, specificSymbol, bankAccount })) {
             if (!seenPayment && text) header[key] = text;
             else if (header[key] !== text) delete header[key];
           }

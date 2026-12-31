@@ -4,6 +4,7 @@ import {
   businessPeriods,
   completeDeclaration,
   declarationRequirements,
+  defaultPostingPresets,
   documentRegistration,
   execute,
   incomeBasis,
@@ -38,7 +39,7 @@ const osvc: NewCompany = {
   registry: "Živnostenský rejstřík",
   periods: [january],
 };
-const service: Sale = {
+const service = {
   number: "1",
   buyer: { name: "B", seat: "Brno", dic: "" },
   description: "Servis",
@@ -49,7 +50,7 @@ const service: Sale = {
   kind: "service",
   quantity: 1,
   rate: 21,
-};
+} satisfies Sale;
 
 test("wizard requirements follow the full VAT history, including identified persons", () => {
   const ask = declarationRequirements.run;
@@ -88,14 +89,16 @@ test("a year-end unpaid sale stays in revenue and claims but has no bank income 
   assert.equal(view.claims[0].amount, "121.00");
   assert.deepEqual(incomeRecords.run(book).sales, []);
 });
-const create = (input: NewCompany, data = service) =>
+const presets = defaultPostingPresets();
+const create = (input: NewCompany, data: Sale = service) =>
   execute(
     {
       company: openBusiness.run(input),
       invoices: [],
       receipts: [],
     },
-    { type: "issue", data },
+    { type: "issue", data: { ...data, postingPreset: { id: presets[0].id, revision: presets[0].revision } } },
+    presets,
   );
 const pay = (book: Book, amount: string, creditedOn: string) =>
   execute(book, {
@@ -203,7 +206,7 @@ test("§ 50 domestic exemption has no VAT rate, tax point, 15-day VAT check or 3
     const book = create(unit, { ...service, rate: null, issuedOn: "2026-03-01", dueOn: "2026-03-20" });
     assert.equal(book.invoices[0].tax.taxableOn, null);
     assert.equal(book.invoices[0].claim.original, "100.00");
-    assert.equal(book.invoices[0].entry.lines.length, 2);
+    assert.equal(book.invoices[0].entry?.lines.length, 2);
     assert.deepEqual(projectBook.run(book).outputVat, []);
     assert.equal(verifyBook.run(book).invoices, 1);
     assert.throws(() => create(unit), { code: "vat-not-applicable" });
@@ -232,7 +235,7 @@ test("VAT history is strictly ordered and applies on the supply date, independen
   assert.throws(() => businessPeriods.run("osvc", [january, { ...february, regime: "accounting" }]), {
     code: "regime-transition",
   });
-  assert.throws(() => periodAt(changed, "2027-01-01"), { code: "outside-profile" });
+  assert.equal(periodAt(changed, "2027-01-01").vatStatus, "payer");
 });
 
 test("received document follows the supplier's VAT and never creates an inferred expense or deduction", () => {

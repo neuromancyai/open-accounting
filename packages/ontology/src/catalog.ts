@@ -218,10 +218,10 @@ type Entities = {
   claim: Book["invoices"][number]["claim"];
   movement: Book["receipts"][number];
   allocation: Book["receipts"][number]["allocation"];
-  entry: Book["invoices"][number]["entry"];
-  line: Book["invoices"][number]["entry"]["lines"][number];
-  account: Book["invoices"][number]["entry"]["lines"][number]["accountId"];
-  period: Book["invoices"][number]["entry"]["period"];
+  entry: NonNullable<Entities["invoice"]["entry"]>;
+  line: Entities["entry"]["lines"][number];
+  account: Entities["line"]["accountId"];
+  period: Entities["entry"]["period"];
 };
 type Relation = {
   [K in keyof Entities]: readonly [K, keyof Entities[K], "0..1" | "0..*" | "1" | "1..*" | "2..*", keyof Entities];
@@ -275,7 +275,7 @@ export const ontology = {
     ["item", "tax", "1", "tax"],
     ["invoice", "tax", "1", "tax"],
     ["invoice", "claim", "1", "claim"],
-    ["invoice", "entry", "1", "entry"],
+    ["invoice", "entry", "0..1", "entry"],
     ["claim", "invoiceId", "1", "invoice"],
     ["movement", "invoiceId", "1", "invoice"],
     ["movement", "entry", "1", "entry"],

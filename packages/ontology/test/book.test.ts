@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { chart, invoiceDefaults, postingPairs, readInvoice, receivables, totals, verifyBook } from "../src/index.js";
 import {
   calculateVat,
+  defaultPostingPresets,
   execute,
   issue,
   settle,
@@ -19,7 +20,9 @@ const book: Book = {
   invoices: [],
   receipts: [],
 };
+const presets = defaultPostingPresets();
 const sale: Sale = {
+  postingPreset: { id: presets[0].id, revision: presets[0].revision },
   buyer: { name: "B", seat: "Praha", dic: "CZ22222222" },
   number: "1",
   description: "Servis",
@@ -31,14 +34,14 @@ const sale: Sale = {
   issuedOn: "2026-02-15",
   dueOn: "2026-03-01",
 };
-const issued = execute(book, { type: "issue", data: sale });
+const issued = execute(book, { type: "issue", data: sale }, presets);
 const invoice = issued.invoices[0];
 const receipt = { invoiceId: invoice.id, reference: "B1", amount: "20.99", creditedOn: "2026-02-28" };
 const partial = execute(issued, { type: "settle", data: receipt });
 
 test("journal orders backdated supplies and receipts by their accounting dates", () => {
   const earlier = { ...sale, number: "2", suppliedOn: "2026-01-02", issuedOn: "2026-01-03" };
-  const laterInput = execute(partial, { type: "issue", data: earlier });
+  const laterInput = execute(partial, { type: "issue", data: earlier }, presets);
   assert.deepEqual(
     journal.run(laterInput).map((r) => r.entry.postedFrom),
     ["invoice/2", "invoice/1", "bank/B1"],
@@ -48,7 +51,10 @@ test("journal orders backdated supplies and receipts by their accounting dates",
 
 test("time of supply controls VAT and accrual across month boundaries", () => {
   assert.deepEqual(invoice.tax, { taxableOn: "2026-01-31", net: "100.00", rate: 21, vat: "21.00", gross: "121.00" });
+  assert.ok(invoice.entry);
   assert.equal(invoice.entry.date, sale.suppliedOn);
+  const acrossYear = issue.run(book, { ...sale, suppliedOn: "2025-12-31", issuedOn: "2026-01-02" }, presets);
+  assert.equal(acrossYear.entry?.period, "2025");
   assert.deepEqual(
     invoice.entry.lines.map((l) => [l.side, l.accountId, l.amount]),
     [
@@ -70,8 +76,6 @@ test("partial credit followed by exact settlement preserves the source", () => {
 });
 for (const [changes, code] of [
   [{ rate: 15 }, "unsupported-rate"],
-  [{ suppliedOn: "2025-12-31" }, "outside-profile"],
-  [{ issuedOn: "2027-01-01" }, "outside-profile"],
   [{ issuedOn: "2026-02-29" }, "invalid-date"],
   [{ issuedOn: "2026-02-16" }, "issue-deadline-review"],
   [{ issuedOn: "2026-01-30" }, "advance-not-supported"],
@@ -87,7 +91,7 @@ test("payment boundaries and duplicate business keys", () => {
   assert.throws(() => issue.run(issued, sale), { code: "duplicate-invoice" });
   assert.throws(() => settle.run(partial, receipt), { code: "duplicate-receipt" });
   assert.throws(() => settle.run(issued, { ...receipt, amount: "121.01" }), { code: "outside-open-amount" });
-  assert.throws(() => settle.run(issued, { ...receipt, creditedOn: "2027-01-01" }), { code: "outside-profile" });
+  assert.equal(settle.run(issued, { ...receipt, creditedOn: "2027-01-01" }).entry.period, "2027");
   assert.throws(() => settle.run(book, receipt), { code: "unknown-invoice" });
 });
 test("fixed precision, rate boundaries and half-up policy", () => {
@@ -115,7 +119,7 @@ test("settle exactly the rounded receivable, even when it differs from tax-inclu
   const rounded = execute(book, {
     type: "issue",
     data: { ...sale, quantity: 1, unitNet: "100.10", precision: "koruna" },
-  });
+  }, presets);
   assert.equal(rounded.invoices[0].tax.gross, "121.12");
   assert.throws(() => settle.run(rounded, { ...receipt, amount: "121.12" }), { code: "outside-open-amount" });
   const paid = execute(rounded, { type: "settle", data: { ...receipt, amount: "121" } });
@@ -148,10 +152,10 @@ test("verify persisted facts and detect altered calculations or broken links", (
   for (const edit of [
     (i: typeof invoice) => (i.tax.vat = "21.01"),
     (i: typeof invoice) => (i.items[0].tax.net = "99.99"),
-    (i: typeof invoice) => (i.entry.lines[1].accountId = "goods"),
+    (i: typeof invoice) => (i.entry!.lines[1].accountId = "goods"),
     (i: typeof invoice) => (i.claim.invoiceId = "invoice/other"),
     (i: typeof invoice) => (i.claim.original = "120.99"),
-    (i: typeof invoice) => (i.entry.lines[0].side = "credit"),
+    (i: typeof invoice) => (i.entry!.lines[0].side = "credit"),
   ]) {
     const changed = structuredClone(restored);
     edit(changed.invoices[0]);
@@ -170,9 +174,10 @@ test("verify persisted facts and detect altered calculations or broken links", (
 
 test("journal pairs reconcile each supported debit group", () => {
   const entry = invoice.entry;
+  assert.ok(entry);
   assert.deepEqual(postingPairs.run(entry, chart), [
-    { debit: "311", credit: "602", amount: "100.00" },
-    { debit: "311", credit: "343", amount: "21.00" },
+    { debit: "311000", credit: "602000", amount: "100.00" },
+    { debit: "311000", credit: "343021", amount: "21.00" },
   ]);
   assert.throws(() => postingPairs.run({ ...entry, lines: entry.lines.slice(0, 2) }, chart), {
     code: "unsupported-posting-shape",

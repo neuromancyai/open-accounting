@@ -1,4 +1,4 @@
-import { issue, profile, type Company, type Invoice, type Sale } from "@open-accounting/ontology";
+import { defaultPostingPresets, issue, parseContract, profile, QuantityInput, type Company, type Invoice, type Sale } from "@open-accounting/ontology";
 
 export const examples = {
   standard: "Faktura s DPH · 21 %",
@@ -16,6 +16,8 @@ export type SampleData = {
   rate: string;
   bankAccount: string;
   variableSymbol: string;
+  constantSymbol: string;
+  specificSymbol: string;
   items: { description: string; quantity: string; price: string }[];
 };
 export function sampleData(id: ExampleId): SampleData {
@@ -46,10 +48,14 @@ export function sampleData(id: ExampleId): SampleData {
     rate: id === "exempt" ? "none" : id === "reduced" ? "12" : "21",
     bankAccount: "123456789/0100",
     variableSymbol: profile.from.slice(0, 4) + "001",
+    constantSymbol: "",
+    specificSymbol: "",
     items,
   };
 }
 export function exampleInvoice(data: SampleData): Invoice {
+  const presets = defaultPostingPresets();
+  const { id, revision } = presets[0];
   const rate = data.rate === "none" ? null : data.rate === "12" ? 12 : 21;
   const year = profile.from.slice(0, 4);
   const example: { issuer: Company; sale: Sale } = {
@@ -67,22 +73,24 @@ export function exampleInvoice(data: SampleData): Invoice {
       }],
     },
     sale: {
+      postingPreset: { id, revision },
       number: data.number,
       issuedOn: year + "-03-10",
       suppliedOn: year + "-03-10",
       dueOn: year + "-03-24",
       buyer: { name: data.buyer, seat: data.seat, ico: "22222222", dic: "CZ22222222" },
       variableSymbol: data.variableSymbol,
+      constantSymbol: data.constantSymbol || undefined,
+      specificSymbol: data.specificSymbol || undefined,
       paymentMethod: "transfer",
       bankAccount: data.bankAccount.trim() || undefined,
       rate,
       items: data.items.map((item) => ({
-        kind: "service",
         description: item.description,
-        quantity: Number(item.quantity),
+        quantity: parseContract(QuantityInput, item.quantity),
         unitNet: item.price.replace(/\s/g, "").replace(",", "."),
       })),
     },
   };
-  return issue.run({ company: example.issuer, invoices: [], receipts: [] }, example.sale);
+  return issue.run({ company: example.issuer, invoices: [], receipts: [] }, example.sale, presets);
 }

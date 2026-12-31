@@ -26,12 +26,16 @@ import Switch from "@mui/icons-material/UnfoldMore";
 import Receipt from "@mui/icons-material/DescriptionOutlined";
 import DeclarationIcon from "@mui/icons-material/MenuBookOutlined";
 import Contacts from "@mui/icons-material/PeopleOutline";
+import JournalIcon from "@mui/icons-material/LibraryBooksOutlined";
 import SecurityIcon from "@mui/icons-material/KeyOutlined";
 import { DocumentEditor } from "./DocumentEditor.js";
 import { DocumentAction, Documents } from "./Documents.js";
 import { Contacts as AddressBook } from "./Contacts.js";
+import { Journal } from "./Journal.js";
 import Settings from "@mui/icons-material/SettingsOutlined";
 import Numbers from "@mui/icons-material/Numbers";
+import ChartOfAccountsIcon from "@mui/icons-material/FormatListNumberedOutlined";
+import Posting from "@mui/icons-material/AccountTreeOutlined";
 import Palette from "@mui/icons-material/PaletteOutlined";
 import Percent from "@mui/icons-material/Percent";
 
@@ -40,7 +44,7 @@ import Menu from "@mui/icons-material/Menu";
 import Logout from "@mui/icons-material/Logout";
 import { Link, NavLink, Navigate, Outlet, useLocation, useMatch, useOutletContext, useParams } from "react-router";
 import type { Workspace } from "@open-accounting/cloud";
-import { needsDeclaration, profile, receivables, type Declaration } from "@open-accounting/ontology";
+import { needsDeclaration, periodAt, receivables, type Declaration } from "@open-accounting/ontology";
 import { RegimeForm } from "./RegimeForm.js";
 import { Missing, useIdentity, useSignOut } from "./App.js";
 import { api, useAppDispatch, type Scope } from "./state.js";
@@ -61,7 +65,6 @@ import { PageMain, PageHeading, PageTitle, Content } from "./layout.js";
 import { SettingsContent, SetupPanel } from "./Setup.styles.js";
 
 const prague = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Prague" });
-const year = profile.from.slice(0, 4);
 export type Context = {
   scope: Scope;
   root: string;
@@ -178,7 +181,7 @@ function BookShell({ scope, workspace }: { scope: Scope; workspace: Workspace })
           mode={tool}
           scope={scope}
           session={session}
-          date={today > profile.through ? profile.through : today < profile.from ? profile.from : today}
+          date={today}
           close={() => open(null)}
         />
       )}
@@ -301,6 +304,7 @@ const Sidebar = memo(function Sidebar({
             label={titles.documents}
           />
           <SidebarLink {...link} page="people" to={agendaPath(root, "people")} icon={Contacts} label={pages.people} />
+          <SidebarLink {...link} page="journal" to={agendaPath(root, "journal")} icon={JournalIcon} label={pages.journal} />
           {owner && (
             <SidebarLink
               {...link}
@@ -313,7 +317,7 @@ const Sidebar = memo(function Sidebar({
           )}
         </nav>
         <Tooltip
-          title={collapsed ? `${name} · ${year} · CZK · Změnit firmu (Ctrl+U)` : "Změnit firmu (Ctrl+U)"}
+          title={collapsed ? `${name} · CZK · Změnit firmu (Ctrl+U)` : "Změnit firmu (Ctrl+U)"}
           describeChild={!collapsed}
           placement="right"
         >
@@ -321,7 +325,7 @@ const Sidebar = memo(function Sidebar({
             <Business />
             <span className="sidebar-label">
               {name}
-              <small>{year} · CZK</small>
+              <small>CZK</small>
             </span>
             <Switch className="sidebar-label" fontSize="small" />
           </ButtonBase>
@@ -409,6 +413,7 @@ const titles = {
   documents: "Faktury",
   orders: "Objednávky",
   people: pages.people,
+  journal: pages.journal,
   settings: "Nastavení",
 };
 
@@ -420,7 +425,7 @@ export const Heading = memo(function Heading({ page, children }: {
   useEffect(() => {
     document.title = label + " · Open Accounting";
   }, [label]);
-  if (page !== "overview" && page !== "people" && page !== "documents") return null;
+  if (page !== "overview" && page !== "people" && page !== "documents" && page !== "journal") return null;
   return (
     <PageHeading className="heading" data-view={page}>
       <PageTitle>{label}</PageTitle>
@@ -441,6 +446,8 @@ export function Overview() {
 
 const settingsLinks = [
   { path: "number-series", label: "Číselné řady", icon: Numbers },
+  { path: "chart-of-accounts", label: "Účtový rozvrh", icon: ChartOfAccountsIcon },
+  { path: "posting-presets", label: "Předkontace", icon: Posting },
   { path: "bank-accounts", label: "Bankovní účty", icon: Accounts },
   { path: "registration", label: "Údaje o zápisu", icon: Business },
   { path: "vat", label: "Vztah k DPH", icon: Percent },
@@ -528,7 +535,7 @@ export function DeclarationRoute() {
   );
 }
 
-type AgendaProps = { page: Page; tab?: number; form?: "issue" | "receive" | "pay" | AdvancePage };
+type AgendaProps = { page: Page; tab?: number; form?: "issue" | "receive" | "edit" | "pay" | AdvancePage };
 export function AgendaRoute({ page, tab = 0, form }: AgendaProps) {
   const context = useOutletContext<Context>();
   const {
@@ -562,10 +569,21 @@ export function AgendaRoute({ page, tab = 0, form }: AgendaProps) {
     return (
       <>
         <Heading page={page} />
-        <DocumentEditor page={page} />
+        <DocumentEditor page={page} editingId={form === "edit" ? selected : undefined} />
       </>
     );
   if (page === "people") return <AddressBook />;
+  if (page === "journal")
+    return (
+      <>
+        <Heading page="journal">
+          {periodAt(book.company, today).regime !== "accounting" && <small>Interní přehled</small>}
+        </Heading>
+        <Content>
+          <Journal book={book} root={root} />
+        </Content>
+      </>
+    );
   return (
     <>
       <Heading page="documents">{write && <DocumentAction root={root} page={page} />}</Heading>
@@ -580,7 +598,7 @@ export function AgendaRoute({ page, tab = 0, form }: AgendaProps) {
           close={close}
           current={current}
           scope={scope}
-          date={today < profile.from ? profile.from : today > profile.through ? profile.through : today}
+          date={today}
         />
       )}
     </>

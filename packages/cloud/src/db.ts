@@ -43,6 +43,12 @@ import {
   type Advance,
   NumberSeries,
   defaultSeries,
+  defaultChartOfAccounts,
+  defaultPostingDefaults,
+  postingDefaultsSchema,
+  PostingDefaults,
+  defaultPostingPresets,
+  additionalPostingPresets,
   pinNumberSeries,
   numberSeriesSnapshot,
   type ReceivedInvoice,
@@ -54,24 +60,10 @@ import { confirmedCompany, SubjectInput, Onboarding } from "./onboarding.js";
 import { z } from "zod";
 import type { Context, Mutation, Session, Workspace, DocumentSettings, Upload, FileInfo } from "./api.js";
 import { createHash } from "node:crypto";
-import { RendererBusy, renderTemplate, layouts, isBuiltin, builtinTemplate } from "@open-accounting/render";
-export async function processTemplate(...args: Parameters<typeof renderTemplate>) {
-  try {
-    return await renderTemplate(...args);
-  } catch (e) {
-    if (e instanceof RendererBusy) throw new HttpError(503, "renderer-busy");
-    throw new HttpError(422, "invalid-template");
-  }
-}
-
-export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+import { layouts, isBuiltin, builtinTemplate } from "@open-accounting/render";
+import { processTemplate } from "./template-document.js";
+import { HttpError } from "./http-error.js";
+export { HttpError };
 export function check(value: unknown, status: number, error: string): asserts value {
   if (!value) throw new HttpError(status, error);
 }
@@ -199,6 +191,10 @@ export async function readContacts(em: EM, rows: InferEntity<typeof ContactRow>[
 // Legacy PDFs use the record ID directly and participate in the evidence backfill.
 // Keep new, invoice-only attachments outside that namespace even after an upgrade.
 export const attachmentPrefix = "attachment:";
+// The active source key is the register + number. Retire that key on deletion
+// so the number is reusable without losing the saved document or retry identity.
+export const removedRecordPrefix = "removed/";
+export const activeRecords = { $not: { source: { $like: removedRecordPrefix + "%" } } };
 export const FileRow = defineEntity({
   name: "DocumentFile",
   properties: {
@@ -365,8 +361,48 @@ export async function session(em: EM, account: Account): Promise<Session> {
   };
 }
 
-function defaultDocuments(): DocumentSettings {
-  return { series: defaultSeries().map((rule) => ({ ...rule, version: 1 })), layout: "classic" };
+export function defaultDocuments(): DocumentSettings {
+  const postingPresets = defaultPostingPresets();
+  return {
+    series: defaultSeries().map((rule) => ({ ...rule, version: 1 })),
+    chartOfAccounts: defaultChartOfAccounts(postingPresets),
+    postingDefaults: defaultPostingDefaults(),
+    postingPresets,
+    postingPresetVersion: 2,
+    layout: "classic",
+  };
+}
+
+export function companyDocuments(stored?: DocumentSettings): DocumentSettings {
+  if (!stored) return defaultDocuments();
+  // Previously archived accounts stay out of pickers. Their full history is in the work log.
+  const archived = stored.chartOfAccounts?.filter((a) => "archived" in a && a.archived);
+  if (archived?.length) {
+    const revisions = { ...stored.deletedLedgerAccountRevisions };
+    for (const { code, revision } of archived) revisions[code] = revision;
+    stored = { ...stored, chartOfAccounts: stored.chartOfAccounts.filter((a) => !archived.includes(a)),
+      deletedLedgerAccountRevisions: revisions };
+  }
+  // Retire the automatic preset choices without resetting VAT, rounding or bank mappings.
+  if (stored.postingDefaults && ("servicePresetId" in stored.postingDefaults || "goodsPresetId" in stored.postingDefaults)) {
+    stored = { ...stored, postingDefaults: PostingDefaults.strip().parse(stored.postingDefaults) };
+  }
+  if (stored.postingPresetVersion === 2 && stored.chartOfAccounts && stored.postingDefaults) return stored;
+  const postingPresets = stored.postingPresetVersion === 2 ? stored.postingPresets : upgradePresets(stored);
+  const chartOfAccounts = stored.chartOfAccounts ?? defaultChartOfAccounts(postingPresets);
+  const postingDefaults = stored.postingDefaults ?? defaultPostingDefaults();
+  return { ...stored, chartOfAccounts, postingDefaults, postingPresets, postingPresetVersion: 2 };
+}
+
+// A legacy company can have an intentionally empty list. Preserve existing
+// revisions and deletions, and add each new default only on this upgrade.
+function upgradePresets(stored: DocumentSettings) {
+  const active = stored.postingPresets?.map((p) => ({ ...p, direction: p.direction ?? "issued" }));
+  const additions = active ? additionalPostingPresets().filter((candidate) =>
+    !active.some((p) => p.id === candidate.id ||
+      (p.direction === candidate.direction && p.name.toLocaleLowerCase("cs-CZ") === candidate.name.toLocaleLowerCase("cs-CZ"))),
+  ) : defaultPostingPresets();
+  return [...(active ?? []), ...additions];
 }
 
 async function prepareSubject(company: NonNullable<Onboarding["company"]>, lookup: CompanyLookup, vatLookup: VatLookup, prefix: "" | "/company") {
@@ -407,12 +443,13 @@ export async function createSubject(em: EM, account: Account, raw: unknown, look
   return persistSubject(em, account, await prepareSubject(input, lookup, vatLookup, ""));
 }
 async function persistSubject(em: EM, account: Account, { identity, bankAccounts }: Awaited<ReturnType<typeof prepareSubject>>) {
-  const documents = bankAccounts.length ? { ...defaultDocuments(), bankAccounts } : undefined;
-  const unit = em.create(Subject, { id: randomUUID(), identity: documents ? { ...identity, documents } : identity, year });
+  const documents = defaultDocuments();
+  if (bankAccounts.length) documents.bankAccounts = bankAccounts;
+  const unit = em.create(Subject, { id: randomUUID(), identity: { ...identity, documents }, year });
   em.create(Membership, { subject: unit.id, user: account.id, role: "owner" });
   await em.flush();
   direct(em, account, unit.id, "company", unit.id, null, identity);
-  if (documents) direct(em, account, unit.id, "settings", unit.id, null, documents);
+  direct(em, account, unit.id, "settings", unit.id, null, documents);
   await em.flush();
   return context(unit, "owner");
 }
@@ -442,6 +479,7 @@ export function updateDocuments(em: EM, account: Account, subject: string, input
         }),
         Documents.omit({ series: true }),
         z.strictObject({ bankAccounts: BankAccounts }),
+        z.strictObject({ postingDefaults: PostingDefaults }),
       ]),
       input,
       (path) => (path[0] === "series" ? "cz.document.number" : undefined),
@@ -450,6 +488,25 @@ export function updateDocuments(em: EM, account: Account, subject: string, input
     // Change just the selected tab under the same lock as the other subject preferences.
     const { previous, ...changes } = { previous: undefined, ...patch };
     const documents: DocumentSettings = { ...current.documents, ...changes };
+    const defaults = current.documents.postingDefaults;
+    if ("postingDefaults" in patch) {
+      check(patch.postingDefaults.revision === defaults.revision, 409, "posting-defaults-changed");
+      const validated = parseContract(
+        postingDefaultsSchema(documents.chartOfAccounts, documents.postingPresets, documents.bankAccounts ?? []),
+        patch.postingDefaults,
+      );
+      documents.postingDefaults = { ...validated, revision: defaults.revision + 1 };
+    }
+    if ("bankAccounts" in patch) {
+      const ids = new Set(patch.bankAccounts.map((a) => a.id));
+      const mappings = Object.entries(defaults.bankAccounts);
+      if (mappings.some(([id]) => !ids.has(id))) {
+        documents.postingDefaults = {
+          ...defaults, revision: defaults.revision + 1,
+          bankAccounts: Object.fromEntries(mappings.filter(([id]) => ids.has(id))),
+        };
+      }
+    }
     if ("series" in patch) {
       const active = current.documents.series;
       // The form replaces the entire ordered list, including any removed rules.
@@ -544,9 +601,11 @@ export async function removedEvidence(em: EM, subject: string) {
 }
 export async function workspace(em: EM, account: Account, subject: string, writing = false): Promise<Workspace> {
   const { role, unit } = await subjectAccess(em, account, subject, writing);
-  const rows = await em.find(RecordRow, { subject }, { orderBy: { seq: "asc" } });
+  const rows = await em.find(RecordRow, { subject, ...activeRecords }, { orderBy: { seq: "asc" } });
   // Keep mutable preferences out of the trading identity frozen on each document.
-  const { documents = defaultDocuments(), ...company } = unit.identity;
+  const { documents: stored, ...company } = unit.identity;
+  const documents = companyDocuments(stored);
+  if (writing && documents !== stored) unit.identity = { ...company, documents };
   const saved = parseContract(NumberSeries, documents.series, "cz.document.number");
   const legacy = rows.some(({ result }) =>
     "numberSeriesId" in result && result.numberSeriesId && !result.numberSeriesVersion);
@@ -579,10 +638,10 @@ export async function workspace(em: EM, account: Account, subject: string, writi
         issuedRecordOrder ??= invoices.map((i) => i.id);
         issuedRecordOrder.push(result.id);
       }
-    } else if ("supplier" in result) purchases.push(result);
+    } else if ("supplier" in result) purchases.push({ ...result, revision: result.revision ?? row.created });
     else if ("reference" in result) receipts.push(result);
     else {
-      invoices.push(result);
+      invoices.push({ ...result, revision: result.revision ?? row.created });
       issuedRecordOrder?.push(result.id);
     }
   }
@@ -590,7 +649,7 @@ export async function workspace(em: EM, account: Account, subject: string, writi
   const files = (
     await em.find(
       FileRow,
-      { subject, $or: [{ source: null }, { source: { $nin: ["intake"] } }] },
+      { subject, $or: [{ source: null }, { source: { $ne: "intake" }, $not: { source: { $like: attachmentPrefix + removedRecordPrefix + "%" } } }] },
       { fields: ["id", "name", "size", "source", "templateName"] },
     )
   ).map(({ id, name, size, source, templateName }): FileInfo => source?.startsWith(attachmentPrefix)
@@ -636,8 +695,10 @@ export async function apply(
       return current;
     }
     const persistRecord = (result: ReturnType<typeof commandResult>) => {
+      const created = Date.now();
+      if ("buyer" in result || "supplier" in result) result.revision = created;
       tx.create(RecordRow, {
-        created: Date.now(),
+        created,
         subject,
         user: account.id,
         request: requestId,
@@ -655,7 +716,10 @@ export async function apply(
       const change = { title: operation.type, sources: [evidenceId], operations: [{ id, command: operation }] };
       const evidence = await readEvidence(tx, subject, current.book);
       const trial = simulate.run(
-        { ...current, evidence, bankAccounts: current.documents.bankAccounts, series: current.documents.series },
+        {
+          ...current, evidence, bankAccounts: current.documents.bankAccounts, series: current.documents.series,
+          postingPresets: current.documents.postingPresets, postingDefaults: current.documents.postingDefaults,
+        },
         change,
         account.id,
         Date.now(),
@@ -671,7 +735,7 @@ export async function apply(
       });
       return { ...current, book: trial.state.book };
     }
-    const book: Book = execute(current.book, command);
+    const book: Book = execute(current.book, command, current.documents.postingPresets, current.documents);
     const result = commandResult(book, command.type);
     if (!("reference" in result)) {
       pinNumberSeries(current.book, current.documents.series, command, result);
@@ -833,7 +897,7 @@ export async function fetchFile(em: EM, account: Account, subject: string, id: s
   const member = await em.findOne(Membership, { subject, user: account.id });
   check(member, 403, "company-access-denied");
   const file = await em.findOne(FileRow, { id, subject });
-  check(file, 404, "not-found");
+  check(file && !file.source?.startsWith(attachmentPrefix + removedRecordPrefix), 404, "not-found");
   if (file.source !== null) check(!(await removedEvidence(em, subject)).files.has(id), 404, "not-found");
   return file;
 }

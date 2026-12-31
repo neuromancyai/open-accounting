@@ -3,6 +3,9 @@ import type { Constraint } from "../legislation.js";
 import { civil } from "../statutes/2012-89.js";
 import { limits, profile } from "../parameters.js";
 
+export const Direction = z.enum(["issued", "received"]);
+export type Direction = z.infer<typeof Direction>;
+
 export const requiredText = (max: number = limits.text) =>
   z.string({ error: "required-text" }).trim().min(1, "required-text").max(max, "text-too-long");
 const icoFormat = {
@@ -28,8 +31,7 @@ export const Ico = z
   });
 export { Dic } from "../statutes/2009-280.js";
 export const DateOnly = z.iso.date({ error: "invalid-date" });
-export const ProfileDay = DateOnly.refine(
-  (value) => value >= profile.from && value <= profile.through,
-  "outside-profile",
-);
+// The legal research snapshot is independent of the dates recorded in a book.
+// Retain the public schema name used by document and journal contracts.
+export const ProfileDay = DateOnly;
 export const Amount = z.string({ error: "invalid-czk" }).regex(/^\d{1,15}(?:[.]\d{1,2})?$/, "invalid-czk");

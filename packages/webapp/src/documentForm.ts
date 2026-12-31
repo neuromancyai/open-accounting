@@ -8,9 +8,14 @@ import {
   type InvoiceRate,
   type Observation,
   type PaymentMethod,
+  type PostingPreset,
+  type PostingDefaults,
+  type PostingPresetRef,
   type Register,
   type Sale,
+  type VatClassification,
   Amount,
+  ConstantSymbol,
   DateOnly,
   Dic,
   DocumentBankAccount,
@@ -18,13 +23,18 @@ import {
   Ico,
   ProfileDay,
   Rate,
-  SaleItem,
+  SpecificSymbol,
+  QuantityInput,
+  parseContract,
   czk,
   minor,
   purchaseNet,
   issue,
+  issuedVatClassifications,
   invoiceTaxBreakdown,
+  invoiceTotal,
   receive,
+  receivedVatClassifications,
   recordAdvance,
   recordDocument,
 } from "@open-accounting/ontology";
@@ -85,7 +95,7 @@ export function documentDefaults(data: Observation, direction: Direction) {
     productCode: row.productCode,
     unit: row.unit,
     rate: Rate.safeParse(integer(row.rate?.trim().replace(/%$/, ""))).data,
-    quantity: SaleItem.shape.quantity.safeParse(integer(row.quantity)).data,
+    quantity: QuantityInput.safeParse(row.quantity).data,
     unitNet: price(row.unitNet),
   }));
   const rates = new Set(lines?.map((row) => row.rate));
@@ -94,7 +104,10 @@ export function documentDefaults(data: Observation, direction: Direction) {
     ico: Ico.safeParse(received ? data.seller || data.issuer : data.buyer || data.recipient).data,
     dic: Dic.safeParse(received ? data.sellerVatId || data.issuerVatId : data.buyerVatId || data.recipientVatId).data,
     number: data.number ?? "",
-    variableSymbol: DocumentReference.safeParse(data.variableSymbol).data ?? "",
+    // Missing allows a suggestion. An explicit blank or invalid source value needs to stay blank.
+    variableSymbol: data.variableSymbol === undefined ? undefined : (DocumentReference.safeParse(data.variableSymbol).data ?? ""),
+    constantSymbol: ConstantSymbol.safeParse(data.constantSymbol).data,
+    specificSymbol: SpecificSymbol.safeParse(data.specificSymbol).data,
     // An uploaded payment instruction must never set our own collection account.
     bankAccount: received ? DocumentBankAccount.safeParse(data.bankAccount).data : undefined,
     issuedOn: ProfileDay.safeParse(data.date).data ?? "",
@@ -107,12 +120,25 @@ export function documentDefaults(data: Observation, direction: Direction) {
   };
 }
 
+export const presetKey = ({ id, revision }: PostingPresetRef) => id + ":" + revision;
+function presetSelection(value: FormDataEntryValue | null | undefined) {
+  if (!value) return {};
+  const [id, revision] = String(value).split(":");
+  return { postingPreset: { id, revision: Number(revision) } };
+}
+
+function vatSelection<C extends VatClassification>(codes: readonly C[], value: FormDataEntryValue | null | undefined) {
+  const vatClassification = codes.find((code) => code === value);
+  return vatClassification ? { vatClassification } : {};
+}
+
 export function invoiceItems(f: FormData, pricedOnly = false) {
   const units = f.getAll("unitNet");
   const quantities = f.getAll("quantity");
   const codes = f.getAll("productCode");
   const measures = f.getAll("unit");
   const types = f.getAll("kind");
+  const presets = f.getAll("linePostingPreset");
   const rates = f.getAll("lineRate");
   const descriptions = f.getAll("description");
   // Select row indices once so every column stays aligned when pricing an incomplete table.
@@ -125,13 +151,15 @@ export function invoiceItems(f: FormData, pricedOnly = false) {
     description: String(descriptions[i]).trim(),
     productCode: String(codes[i] ?? "").trim() || undefined,
     unit: String(measures[i] ?? "").trim() || undefined,
+    ...presetSelection(presets[i]),
     ...(rate === "mixed" && { rate: Number(rates[i]) as Rate }),
-    quantity: Number(quantities[i]),
+    quantity: parseContract(QuantityInput, quantities[i]),
     unitNet: decimal(String(units[i])),
   }));
-  const items = lines.map((line, i) => ({
-    ...line, kind: types[indices[i]] === "goods" ? "goods" as const : "service" as const,
-  }));
+  const items = lines.map((line, i) => {
+    const kind = types[indices[i]];
+    return kind === "goods" || kind === "service" ? { ...line, kind } as const : line;
+  });
   return { rate, lines, items };
 }
 
@@ -161,11 +189,21 @@ export function readDocument(f: FormData, kind: DocumentKind, direction: Directi
   const rate = Number(get("rate")) as Rate;
   if (kind === "invoice") {
     const { rate: invoiceRate, lines, items } = invoiceItems(f);
+    const classification = f.get("vatClassification");
+    const lineClassifications = f.getAll("lineVatClassification");
+    const constantSymbol = get("constantSymbol");
+    const specificSymbol = get("specificSymbol");
+    const suppliedOn = get("suppliedOn");
+    const accountingDate = get("accountingDate");
     const header = {
       ...common,
+      ...presetSelection(f.get("postingPreset")),
+      ...(constantSymbol && { constantSymbol }),
+      ...(specificSymbol && { specificSymbol }),
       dueOn,
-      suppliedOn: get("suppliedOn"),
-      accountingDate: get("accountingDate") || undefined,
+      suppliedOn,
+      accountingDate: accountingDate && accountingDate !== suppliedOn ? accountingDate : undefined,
+      vatControlStatementDate: get("vatControlStatementDate") || undefined,
       paymentMethod: (get("paymentMethod") || undefined) as PaymentMethod | undefined,
       note: get("note") || undefined,
       rate: invoiceRate,
@@ -173,7 +211,11 @@ export function readDocument(f: FormData, kind: DocumentKind, direction: Directi
     if (direction === "received")
       return {
         type: "receive",
-        data: { ...header, ...incoming, description, lines, net: purchaseNet(lines), supplier: party },
+        data: {
+          ...header, ...incoming, description, net: purchaseNet(lines), supplier: party,
+          ...vatSelection(receivedVatClassifications, classification),
+          lines: lines.map((line, i) => ({ ...line, ...vatSelection(receivedVatClassifications, lineClassifications[i]) })),
+        },
       };
     return {
       type: "issue",
@@ -181,7 +223,8 @@ export function readDocument(f: FormData, kind: DocumentKind, direction: Directi
         ...header,
         buyer: party,
         precision: get("precision") as Sale["precision"],
-        items,
+        ...vatSelection(issuedVatClassifications, classification),
+        items: items.map((item, i) => ({ ...item, ...vatSelection(issuedVatClassifications, lineClassifications[i]) })),
       },
     };
   }
@@ -214,7 +257,7 @@ export function readDocument(f: FormData, kind: DocumentKind, direction: Directi
     };
   return { type: "document", data: { ...tax, kind, originalId } };
 }
-export function previewDocument(book: Book, c: DocumentCommand) {
+export function previewDocument(book: Book, c: DocumentCommand, postingPresets?: readonly PostingPreset[], defaults?: PostingDefaults) {
   const total = (s: string) => "Celkem " + money(s) + " Kč";
   if (c.type === "advance") return { label: total(recordAdvance.run(book, c.data).amount) };
   if (c.type === "document") {
@@ -223,9 +266,8 @@ export function previewDocument(book: Book, c: DocumentCommand) {
       (d.difference ? "Základ " + money(d.difference.base) + " Kč · DPH " + money(d.difference.vat) + " Kč · " : "") +
       total(d.total) };
   }
-  const result = c.type === "issue" ? issue.run(book, c.data) : receive.run(book, c.data);
-  const { tax } = result;
-  const amount = "claim" in result ? result.claim.original : tax.gross;
+  const result = c.type === "issue" ? issue.run(book, c.data, postingPresets, defaults) : receive.run(book, c.data, postingPresets);
+  const amount = invoiceTotal(result);
   const summary = invoiceTaxBreakdown(result).map((t) =>
     t.rate === null ? "Bez DPH" : "Základ " + money(t.net) + " Kč · DPH " + t.rate + " % · " + money(t.vat) + " Kč",
   );

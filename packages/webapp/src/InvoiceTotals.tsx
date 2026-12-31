@@ -1,6 +1,7 @@
 import { styled } from "@mui/material/styles";
+import type { ReactNode } from "react";
 import {
-  czk, periodAt, purchaseNet, purchaseTax, saleAmounts, type Book, type Invoice, type Sale,
+  czk, periodAt, purchaseAmounts, purchaseNet, purchaseTax, saleAmounts, type Book, type Invoice, type Sale,
 } from "@open-accounting/ontology";
 import { invoiceItems } from "./documentForm.js";
 import { money } from "./display.js";
@@ -14,8 +15,7 @@ export function invoiceTotals(book: Book, data: FormData, received: boolean): To
   if (!lines.length) return;
   const suppliedOn = String(data.get("suppliedOn"));
   if (received) {
-    const tax = purchaseTax({ rate, lines, net: purchaseNet(lines), suppliedOn });
-    return { tax, total: tax.gross, difference: 0n };
+    return purchaseAmounts(purchaseTax({ rate, lines, net: purchaseNet(lines), suppliedOn }));
   }
   return saleAmounts(items, rate, suppliedOn, data.get("precision") as Sale["precision"], periodAt(book.company, suppliedOn).vatStatus);
 }
@@ -41,7 +41,7 @@ const Summary = styled("div")(({ theme }) => ({
   },
 }));
 
-export function InvoiceTotals({ totals, taxable }: { totals?: Totals | null; taxable: boolean }) {
+export function InvoiceTotals({ totals, taxable, adjust }: { totals?: Totals | null; taxable: boolean; adjust?: ReactNode }) {
   const tax = totals?.tax;
   const difference = totals?.difference ?? 0n;
   const parts = tax?.rate === "mixed" ? tax.breakdown : [tax];
@@ -61,11 +61,12 @@ export function InvoiceTotals({ totals, taxable }: { totals?: Totals | null; tax
       )}
       {difference !== 0n && (
         <div>
-          <small>Zaokrouhlení</small>
+          <small>{adjust ? "Rozdíl" : "Zaokrouhlení"}</small>
           <strong>{difference < 0n ? "−" : "+"}{format(czk(difference < 0n ? -difference : difference))}</strong>
         </div>
       )}
       <div className="total"><small>Celkem k úhradě</small><strong>{format(totals?.total)}</strong></div>
+      {adjust}
     </Summary>
   );
 }

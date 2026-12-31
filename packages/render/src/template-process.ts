@@ -10,6 +10,7 @@ const decoder = new TextDecoder("utf8", { fatal: true });
 // Handlebars supplies an options object after the positional arguments.
 const helpers = {
   money,
+  formatQuantity: (value: number) => String(value).replace(".", ","),
   eq: (a: unknown, b: unknown) => a === b,
   ne: (a: unknown, b: unknown) => a !== b,
   not: (value: unknown) => !value,

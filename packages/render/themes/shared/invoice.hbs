@@ -16,10 +16,12 @@
   </section>
 
   <section class="terms">
-    {{#if (or paymentMethod variableSymbol bankAccount)}}
+    {{#if (or paymentMethod bankAccount variableSymbol constantSymbol specificSymbol)}}
       <div>
         {{#if bankAccount}}<div class="pair"><span>Bankovní účet</span><b>{{bankAccount}}</b></div>{{/if}}
         {{#if variableSymbol}}<div class="pair"><span>Variabilní symbol</span><b>{{variableSymbol}}</b></div>{{/if}}
+        {{#if constantSymbol}}<div class="pair"><span>Konstantní symbol</span><b>{{constantSymbol}}</b></div>{{/if}}
+        {{#if specificSymbol}}<div class="pair"><span>Specifický symbol</span><b>{{specificSymbol}}</b></div>{{/if}}
         {{#if paymentMethod}}<div class="pair"><span>Způsob úhrady</span><b>{{paymentMethod}}</b></div>{{/if}}
       </div>
     {{/if}}
@@ -44,7 +46,7 @@
       {{#each items}}
         <tr>
           <td>{{description}}{{#if productCode}}<small>{{productCode}}</small>{{/if}}</td>
-          <td><small class="label">Množství</small>{{quantity}}{{#if unit}} {{unit}}{{/if}}</td>
+          <td><small class="label">Množství</small>{{formatQuantity quantity}}{{#if unit}} {{unit}}{{/if}}</td>
           <td><small class="label">Jedn. cena{{#if ../hasVat}} bez DPH{{/if}} v Kč</small>{{money unitNet}}</td>
           {{#if ../hasVat}}<td><small class="label">DPH</small>{{rate}} %</td>{{/if}}
           <td><small class="label">Celkem v Kč</small>{{money gross}}</td>

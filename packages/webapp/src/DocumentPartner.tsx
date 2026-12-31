@@ -1,7 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { Autocomplete, TextField } from "@mui/material";
+import { useState, type ReactNode, type RefObject } from "react";
+import { Autocomplete } from "@mui/material";
+import { InvoiceField } from "./InvoiceField.js";
+import type { SectionHandle } from "./EvidenceSection.js";
 import { useOutletContext } from "react-router";
-import { bankAccountKey, type Contact, type Party, type RegisteredBankAccount } from "@open-accounting/ontology";
+import { bankAccountKey, type Contact, type Invoice, type Party, type RegisteredBankAccount } from "@open-accounting/ontology";
 import { PartnerFields } from "./Contacts.js";
 import type { ContactEditorRequest } from "./ContactPage.js";
 import type { Context } from "./Workspace.js";
@@ -9,6 +11,8 @@ import type { Context } from "./Workspace.js";
 type Props = {
   received: boolean;
   invoice?: {
+    section: RefObject<SectionHandle | null>;
+    editing?: Pick<Invoice, "bankAccount" | "bankAccountId">;
     fields: ReactNode;
     requireDic: boolean;
     onContact: (contact?: Contact) => void;
@@ -20,24 +24,24 @@ type Props = {
   openContact: (request: ContactEditorRequest) => void;
 };
 
-export function DocumentPartner({ received, invoice, initial, fromEvidence, suggestedAccount, onEdit, openContact }: Props) {
-  const { workspace: { contacts, documents } } = useOutletContext<Context>();
-  const [partner, setPartner] = useState(initial);
-  const contact = contacts.find((c) => c.id === partner?.contactId);
-  const accounts = (received ? contact?.bankAccounts : documents.bankAccounts) ?? [];
-  // An absent account on a received source stays blank, even when its supplier has a default.
-  const [choice, setChoice] = useState<string | undefined>(received && fromEvidence ? suggestedAccount ?? "" : undefined);
+type AccountProps = {
+  accounts: RegisteredBankAccount[];
+  received?: boolean;
+  compact?: boolean;
+  saved?: Pick<Invoice, "bankAccount" | "bankAccountId">;
+  choice?: string;
+  change: (value: string) => void;
+};
+
+function BankAccountField({ accounts, received, compact, saved, choice, change }: AccountProps) {
   const [searching, setSearching] = useState(false);
-  const number = choice ?? accounts.find((a) => a.isDefault)?.number ?? "";
+  const number = saved ? saved.bankAccount ?? "" : choice ?? accounts.find((a) => a.isDefault)?.number ?? "";
   const key = bankAccountKey(number);
-  const match = key ? accounts.find((account) => bankAccountKey(account.number) === key) : undefined;
-  function changeNumber(value: string) {
-    setChoice(value);
-    onEdit();
-  }
-  const account = (
+  const match = key ? accounts.find((account) =>
+    (!saved || saved.bankAccountId === account.id) && bankAccountKey(account.number) === key) : undefined;
+  return (
     <>
-      <input type="hidden" name="bankAccountId" value={match?.id ?? ""} />
+      <input type="hidden" name="bankAccountId" value={saved?.bankAccountId ?? match?.id ?? ""} />
       <Autocomplete<RegisteredBankAccount, false, false, true>
         freeSolo
         options={accounts}
@@ -61,18 +65,19 @@ export function DocumentPartner({ received, invoice, initial, fromEvidence, sugg
         onInputChange={(_, value, reason) => {
           if (reason === "input" || reason === "clear") {
             setSearching(reason === "input");
-            changeNumber(value);
+            change(value);
           }
         }}
-        onChange={(_, value) => changeNumber(typeof value === "string" ? value : value?.number ?? "")}
+        onChange={(_, value) => change(typeof value === "string" ? value : value?.number ?? "")}
         renderInput={(props) => (
-          <TextField
+          <InvoiceField
             {...props}
             name="bankAccount"
+            value={number}
             label={received ? "Účet dodavatele" : "Bankovní účet"}
             placeholder={accounts.length ? "Vyberte účet nebo zadejte číslo" : "Číslo účtu / IBAN"}
             helperText={
-              match && invoice ? undefined : match
+              (match && compact) || saved?.bankAccountId ? undefined : match
                 ? [received ? "Propojeno s účtem dodavatele" : "Propojeno s účtem firmy", match.label].filter(Boolean).join(" · ")
                 : number.trim()
                   ? received
@@ -85,6 +90,35 @@ export function DocumentPartner({ received, invoice, initial, fromEvidence, sugg
       />
     </>
   );
+}
+
+export function IssuerBankAccount({ editing, edit }: { editing?: Invoice; edit: () => void }) {
+  const { workspace: { documents } } = useOutletContext<Context>();
+  const [choice, setChoice] = useState<string>();
+  return (
+    <BankAccountField compact accounts={documents.bankAccounts ?? []} choice={choice}
+      saved={choice === undefined ? editing : undefined}
+      change={(value) => { setChoice(value); edit(); }} />
+  );
+}
+
+export function DocumentPartner({ received, invoice, initial, fromEvidence, suggestedAccount, onEdit, openContact }: Props) {
+  const { workspace: { contacts } } = useOutletContext<Context>();
+  const [partner, setPartner] = useState(initial);
+  const [choice, setChoice] = useState<string | undefined>(fromEvidence ? suggestedAccount ?? "" : undefined);
+  if (!received) {
+    return <PartnerFields compact received={false} editingInvoice={!!invoice?.editing} sectionRef={invoice?.section}
+      initial={initial} openContact={openContact} onEdit={onEdit} />;
+  }
+
+  const contact = contacts.find((c) => c.id === partner?.contactId);
+  const accounts = contact?.bankAccounts ?? [];
+  const saved = choice === undefined ? invoice?.editing : undefined;
+  const key = bankAccountKey(saved ? saved.bankAccount ?? "" : choice ?? accounts.find((a) => a.isDefault)?.number ?? "");
+  const account = (
+    <BankAccountField received compact={!!invoice} accounts={accounts} saved={saved} choice={choice}
+      change={(value) => { setChoice(value); onEdit(); }} />
+  );
   return (
     <>
       <PartnerFields
@@ -94,10 +128,11 @@ export function DocumentPartner({ received, invoice, initial, fromEvidence, sugg
         requireDic={invoice?.requireDic}
         received={received}
         onEdit={onEdit}
-        suggestedBankAccount={received && key && key === bankAccountKey(suggestedAccount ?? "") ? suggestedAccount : undefined}
+        suggestedBankAccount={key && key === bankAccountKey(suggestedAccount ?? "") ? suggestedAccount : undefined}
         onPartyChange={(next) => {
           // A number chosen for the previous supplier must never follow a change of supplier.
-          if (received && (invoice || partner?.contactId) && partner?.contactId !== next.contactId) setChoice(fromEvidence ? "" : undefined);
+          if ((invoice || partner?.contactId) && partner?.contactId !== next.contactId)
+            setChoice(fromEvidence || invoice?.editing ? "" : undefined);
           setPartner(next);
           if (invoice && partner?.contactId !== next.contactId)
             invoice.onContact(contacts.find((c) => c.id === next.contactId));

@@ -1,4 +1,4 @@
-import { defaultSeries } from "@open-accounting/ontology";
+import { defaultChartOfAccounts, defaultPostingDefaults, defaultPostingPresets, defaultSeries } from "@open-accounting/ontology";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { api, createStore } from "../src/state.js";
@@ -30,7 +30,8 @@ test("browser workspace data is scoped by signed-in account and company and clea
           contacts: [],
           files: [],
           role: "owner",
-          documents: { series: defaultSeries(), layout: "classic" },
+          documents: { series: defaultSeries(), layout: "classic", postingPresets: defaultPostingPresets(),
+            chartOfAccounts: defaultChartOfAccounts(), postingDefaults: defaultPostingDefaults() },
         },
       },
     ]),

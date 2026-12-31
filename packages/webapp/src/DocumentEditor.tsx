@@ -1,6 +1,6 @@
 import { useWork } from "./WorkSession.js";
 import { api } from "./state.js";
-import type { BusinessLine, Activity } from "@open-accounting/ontology";
+import type { BusinessLine, Activity, Invoice, ReceivedInvoice } from "@open-accounting/ontology";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Checkbox, FormControlLabel, IconButton, Paper, TextField } from "@mui/material";
 import Delete from "@mui/icons-material/DeleteOutline";
@@ -9,26 +9,30 @@ import Add from "@mui/icons-material/Add";
 import Back from "@mui/icons-material/ArrowBack";
 import { Link, Navigate, useLocation, useOutletContext, useSearchParams } from "react-router";
 import {
-  DateOnly,
   ProfileDay,
   documentRows,
   evidenceDirections,
   invoiceDates,
   invoicedSupply,
   periodAt,
-  previewSeries,
-  profile,
   sameParty,
-  seriesFor,
   type Book,
   type Direction,
   type EvidenceDocument,
   type Register,
+  type VatClassification,
 } from "@open-accounting/ontology";
 import { useDraft } from "./Draft.js";
 import { InvoiceEditor } from "./InvoiceEditor.js";
+import { InvoiceDates } from "./InvoiceDates.js";
+import { InvoiceExtras } from "./InvoiceExtras.js";
+import { AccountingDateField } from "./AccountingDateField.js";
+import { IssuedPayment, PaymentSymbols } from "./InvoicePayment.js";
+import { PostingPresetField } from "./PostingPresetField.js";
+import { VatClassificationField } from "./VatClassificationField.js";
 import { useInvoiceVat } from "./InvoiceVat.js";
 import { DocumentPartner } from "./DocumentPartner.js";
+import { useDocumentIdentifiers } from "./DocumentIdentifiers.js";
 import { ContactPage, type ContactEditorRequest } from "./ContactPage.js";
 import { FilePicker, openEvidenceFile, previewType } from "./DocumentFiles.js";
 import { LoaderButton } from "./LoaderButton.js";
@@ -36,7 +40,7 @@ import type { Context } from "./Workspace.js";
 import { Editor } from "./DocumentEditor.styles.js";
 import { errorText } from "./messages.js";
 import { money } from "./display.js";
-import { agendaPath, isAdvance, ordersEnabled } from "./paths.js";
+import { agendaPath, documentPath, isAdvance, ordersEnabled } from "./paths.js";
 import { useCloseOverlay } from "./navigation.js";
 import {
   documentDefaults,
@@ -72,92 +76,9 @@ function availableReferences(book: Book, direction: Direction, kind: InvoiceKind
     .map((d) => ({ ...d, rate: rates.get(d.id) }));
 }
 
-const Identifiers = memo(function Identifiers({
-  received,
-  kind,
-  date,
-  invoice,
-  initial,
-}: {
-  received: boolean;
-  kind: InvoiceKind;
-  date: string;
-  invoice: boolean;
-  initial?: ReturnType<typeof documentDefaults>;
-}) {
-  const { workspace: { book, documents } } = useOutletContext<Context>();
-  const rules = seriesFor(documents.series, received ? "received" : "issued", kind);
-  const [selectedId, selectSeries] = useState<string>();
-  const rule = rules.find((r) => r.id === selectedId) ?? rules[0];
-  const suggestion = useMemo(() => {
-    if (!rule || !DateOnly.safeParse(date).success) return { number: "" };
-    try {
-      const { number, occupied } = previewSeries(book, rule, date, kind);
-      return {
-        number,
-        message: occupied
-          ? `Číslo ${occupied} už je použité. Zadejte jiné nebo upravte číselnou řadu v nastavení.`
-          : undefined,
-      };
-    } catch (reason) {
-      return { number: "", message: errorText(reason) };
-    }
-  }, [book, rule, date, kind]);
-  // Only suggested values follow a change of date or series. Keep manual and transcribed values intact.
-  const [override, setOverride] = useState(received ? undefined : initial?.number);
-  const number = override ?? suggestion.number;
-  const [supplierNumber, setSupplierNumber] = useState(initial?.number ?? "");
-  const [symbol, change] = useState<string | undefined>(initial?.variableSymbol);
-  const digits = (received ? supplierNumber : number).replace(/\D/g, "");
-  return (
-    <div className="grid header-fields">
-      {rules.length > 1 ? (
-        <TextField
-          className="number-series"
-          select
-          label="Číselná řada"
-          name="numberSeriesId"
-          value={rule.id}
-          onChange={(e) => selectSeries(e.target.value)}
-          slotProps={select}
-        >
-          {rules.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-        </TextField>
-      ) : (
-        <input type="hidden" name="numberSeriesId" value={rule?.id ?? ""} />
-      )}
-      <input type="hidden" name="numberSeriesVersion" value={rule?.version ?? ""} />
-      <TextField
-        name="number"
-        label={received ? "Interní číslo" : invoice ? "Číslo faktury" : "Číslo dokladu"}
-        required
-        slotProps={{ htmlInput: { maxLength: 40 } }}
-        value={number}
-        helperText={number ? undefined : suggestion.message}
-        onChange={(e) => setOverride(e.target.value)}
-      />
-      {received && (
-        <TextField
-          name="document"
-          label={invoice ? "Číslo faktury dodavatele" : "Číslo dokladu dodavatele"}
-          value={supplierNumber}
-          slotProps={{ htmlInput: { maxLength: 64 } }}
-          required
-          onChange={(e) => setSupplierNumber(e.target.value)}
-        />
-      )}
-      <TextField
-        name="variableSymbol"
-        label="Variabilní symbol"
-        value={symbol ?? (digits.length <= 10 ? digits : "")}
-        onChange={(e) => change(e.target.value)}
-        slotProps={{ htmlInput: { inputMode: "numeric", maxLength: 10, pattern: "[0-9]*" } }}
-      />
-    </div>
-  );
-});
 const Lines = memo(function Lines({
   received,
+  classification,
   taxable,
   byLine,
   edit,
@@ -166,6 +87,7 @@ const Lines = memo(function Lines({
 }: {
   initial?: (Partial<BusinessLine> & { unit?: string; productCode?: string; rate?: number })[];
   review?: boolean;
+  classification?: VatClassification;
   received: boolean;
   taxable: boolean;
   byLine: boolean;
@@ -189,23 +111,9 @@ const Lines = memo(function Lines({
           Přidat položku
         </Button>
       </div>
-      {ids.map((id) => (
-        <div key={id} className={"line" + (received ? " received" : "") + (byLine ? " by-line" : "")}>
-          {!received && (
-            <TextField
-              className="type"
-              select
-              name="kind"
-              label="Druh"
-              required={review}
-              defaultValue={initial?.[id - 1]?.kind ?? (review ? "" : "service")}
-              slotProps={select}
-            >
-              {review && <option value="">Vyberte…</option>}
-              <option value="service">Služba</option>
-              <option value="goods">Zboží</option>
-            </TextField>
-          )}
+      {ids.map((id, index) => (
+        <div key={id} className={byLine ? "line by-line" : "line"}>
+          {!received && <input type="hidden" name="kind" value={initial?.[id - 1]?.kind ?? ""} />}
           <TextField
             className="description"
             name="description"
@@ -213,6 +121,8 @@ const Lines = memo(function Lines({
             defaultValue={initial?.[id - 1]?.description}
             required
           />
+          <PostingPresetField received={received} line={index} />
+          <VatClassificationField received={received} line={index} inherited={classification} />
           <TextField
             name="productCode"
             className="code"
@@ -224,10 +134,9 @@ const Lines = memo(function Lines({
             name="quantity"
             className="quantity"
             label="Množství"
-            type="number"
             required
             defaultValue={initial?.[id - 1]?.quantity ?? (review ? "" : 1)}
-            slotProps={{ htmlInput: { min: 1, step: 1 } }}
+            slotProps={{ htmlInput: { inputMode: "decimal" } }}
           />
           <TextField
             name="unit"
@@ -275,18 +184,25 @@ const Lines = memo(function Lines({
     </>
   );
 });
-export function DocumentEditor({ page }: { page: Register }) {
+export function DocumentEditor({ page, editingId }: { page: Register; editingId?: string }) {
   const {
     root,
     scope,
     workspace: { book },
   } = useOutletContext<Context>();
   const [params] = useSearchParams();
-  const id = ordersEnabled ? params.get("supply") : null;
-  const evidenceId = params.get("evidence");
+  const id = !editingId && ordersEnabled ? params.get("supply") : null;
+  const evidenceId = editingId ? null : params.get("evidence");
   const session = useWork();
   const { currentData: server, error } = api.useEvidenceQuery(scope, { skip: (!id && !evidenceId) || !!session.id });
   const currentData = session.detail?.projection?.evidence ?? server;
+  if (page === "issuedAdvance" || (page === "invoice" && params.has("type") && params.get("type") !== "invoice"))
+    return <Navigate replace to={agendaPath(root, "invoice")} />;
+  if (editingId) {
+    const invoice = (page === "invoice" ? book.invoices : book.purchases)?.find((item) => item.id === editingId);
+    if (!invoice || session.id) return <Navigate replace to={agendaPath(root, page)} />;
+    return <EditorForm key={editingId} page={page} editing={invoice} />;
+  }
   if (!ordersEnabled && params.has("supply")) return <Navigate replace to={agendaPath(root, page)} />;
   if (evidenceId !== null) {
     if (evidenceId && !currentData && !error) return <p>Načítám podklad…</p>;
@@ -324,9 +240,7 @@ export function DocumentEditor({ page }: { page: Register }) {
         a.id === id &&
         a.kind === "supply" &&
         ((page === "invoice" && a.seller === book.company.ico) ||
-          (page === "purchase" && a.buyer === book.company.ico)) &&
-        a.date >= profile.from &&
-        a.date <= profile.through,
+          (page === "purchase" && a.buyer === book.company.ico)),
     );
     if (!from || (currentData && invoicedSupply(currentData, id)))
       return <Alert severity="warning">Plnění není dostupné nebo už má fakturu</Alert>;
@@ -336,11 +250,13 @@ export function DocumentEditor({ page }: { page: Register }) {
 }
 function EditorForm({
   page,
+  editing: existing,
   from,
   evidence,
   fileName,
 }: {
   page: Register;
+  editing?: Invoice | ReceivedInvoice;
   from?: Activity;
   evidence?: EvidenceDocument;
   fileName?: string;
@@ -349,10 +265,12 @@ function EditorForm({
     root,
     scope,
     today,
-    workspace: { book, contacts },
+    workspace: { book, contacts, documents },
   } = useOutletContext<Context>();
   const session = useWork();
-  const back = evidence ? root + "/inbox/" + evidence.id : agendaPath(root, page);
+  // Keep the original revision for the whole edit, even after a background refresh.
+  const [editing] = useState(existing);
+  const back = editing ? documentPath(root, page, editing.id) : evidence ? root + "/inbox/" + evidence.id : agendaPath(root, page);
   const close = useCloseOverlay(back);
   const [params, setParams] = useSearchParams();
   const { state } = useLocation();
@@ -373,18 +291,16 @@ function EditorForm({
           contactRevision: contact?.revision,
         }
       : undefined;
-  const options = from ? invoiceKinds.filter((k) => k === "invoice") : invoiceKinds;
+  const options = from || editing ? invoiceKinds.filter((k) => k === "invoice") : invoiceKinds;
   const kind = options.find((k) => k === params.get("type")) ?? (isAdvance(page) ? "advance" : "invoice");
   const register = registerFor(direction, kind);
-  const dates = useMemo(
-    () => invoiceDates(today < profile.from ? profile.from : today > profile.through ? profile.through : today, 14),
-    [today],
-  );
+  const dates = useMemo(() => invoiceDates(today, 14), [today]);
   const [numberDate, setNumberDate] = useState(
     received ? (evidence ? "" : dates.issuedOn) : (defaults?.issuedOn ?? dates.issuedOn),
   );
-  const [supply, setSupply] = useState(defaults?.taxableOn || from?.date || dates.suppliedOn);
+  const [supply, setSupply] = useState(defaults?.taxableOn ?? from?.date ?? dates.suppliedOn);
   const [vatMode, setVatMode] = useState<string>(() => defaults ? String(defaults.rate ?? "") : "21");
+  const [classification, setClassification] = useState<VatClassification>();
   const [file, attach] = useState<File>();
   const [fileError, setFileError] = useState(false);
   const [reference, link] = useState(params.get("original") ?? "");
@@ -418,6 +334,7 @@ function EditorForm({
     file,
     from ? { supplyId: from.id } : evidence ? { evidenceId: evidence.id } : undefined,
     manual && !received,
+    editing,
   );
   const { busy, error, form, submit, prompt, edit } = draft;
   const [summary, setSummary] = useState<{ label: string; amount?: string }>({ label: "Doplňte údaje pro výpočet částky" });
@@ -428,13 +345,14 @@ function EditorForm({
     try {
       if (data.get("unitNet") || data.get("amount") || data.get("net")) {
         const selected = data.get("documentKind")?.toString();
-        return setSummary(previewDocument(book, readDocument(data, isInvoiceKind(selected) ? selected : kind, direction)));
+        const command = readDocument(data, isInvoiceKind(selected) ? selected : kind, direction);
+        return setSummary(previewDocument(book, command, documents.postingPresets, documents.postingDefaults));
       }
       setSummary({ label: "Doplňte údaje pro výpočet částky" });
     } catch (e) {
       setSummary({ label: errorText(e) });
     }
-  }, [book, form, direction, kind]);
+  }, [book, form, direction, kind, documents.postingPresets, documents.postingDefaults]);
   useEffect(() => {
     if (evidence && form.current?.matches(":valid")) updatePreview();
   }, [evidence, form, updatePreview]);
@@ -451,16 +369,14 @@ function EditorForm({
   };
   const [partnerEditor, openContact] = useState<ContactEditorRequest>();
   const closeContact = () => openContact(undefined);
-  const identifiers = (date: string) => (
-    <Identifiers received={received} kind={kind} date={date} invoice={invoice} initial={defaults} />
-  );
+  const identifiers = useDocumentIdentifiers({ received, kind, date: numberDate, invoice, initial: defaults });
   // Keep the uncontrolled document fields, selected files and scroll position while editing a contact.
   const editor = manual ? (
     <InvoiceEditor
+      editing={editing}
       draft={draft}
       received={received}
       dates={dates}
-      identifiers={identifiers}
       hidden={!!partnerEditor}
       openContact={openContact}
       close={close}
@@ -509,21 +425,38 @@ function EditorForm({
             </Alert>
           )}
           <fieldset className="section" disabled={busy}>
-            <TextField
-              select
-              label="Typ dokladu"
-              name="documentKind"
-              disabled={!!evidence}
-              value={kind}
-              onChange={(e) => changeType(e.target.value)}
-              slotProps={select}
-            >
-              {options.map((k) => (
-                <option key={k} value={k}>
-                  {kinds[k]}
-                </option>
-              ))}
-            </TextField>
+            {received ? (
+              <TextField
+                select
+                label="Typ dokladu"
+                name="documentKind"
+                disabled={!!evidence}
+                value={kind}
+                onChange={(e) => changeType(e.target.value)}
+                slotProps={select}
+              >
+                {options.map((k) => (
+                  <option key={k} value={k} disabled={k === "correction"}>
+                    {kinds[k]}
+                  </option>
+                ))}
+              </TextField>
+            ) : (
+              <>
+                <input type="hidden" name="documentKind" value="invoice" />
+                <div className="grid header-fields">{identifiers.number}{identifiers.series}</div>
+                <div className="grid">
+                  <PostingPresetField received={false} />
+                  {ordinary && <VatClassificationField received={false} onSelect={setClassification} />}
+                </div>
+                {ordinary && (
+                  <div className="grid">
+                    <InvoiceDates issuedOn={numberDate} suppliedOn={supply} dueOn={defaults?.dueOn ?? dates.dueOn}
+                      onIssue={setNumberDate} onSupply={setSupply} />
+                  </div>
+                )}
+              </>
+            )}
             {received && !session.id && !evidence && (
               <div className="attachment">
                 <FilePicker
@@ -613,87 +546,82 @@ function EditorForm({
               onEdit={refresh}
             />
           </fieldset>
-          <fieldset className="section" disabled={busy}>
-            <h2>{invoice ? "Údaje faktury" : "Údaje dokladu"}</h2>
-            {identifiers(numberDate)}
-            {ordinary && (
-              <div className="grid">
-                <TextField select name="paymentMethod" label="Forma úhrady" defaultValue="" slotProps={select}>
-                  <option value="">Neuvedena</option>
-                  {Object.entries(paymentMethods).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                </TextField>
+          {(received || !ordinary) && (
+            <fieldset className="section" disabled={busy}>
+              <h2>{invoice ? "Údaje faktury" : "Údaje dokladu"}</h2>
+              {received && identifiers.group}
+              {received && ordinary && (
+                <div className="grid header-fields">
+                  <PaymentSymbols initial={defaults} />
+                  <TextField select name="paymentMethod" label="Forma úhrady" defaultValue="" slotProps={select}>
+                    <option value="">Neuvedena</option>
+                    {Object.entries(paymentMethods).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                  </TextField>
+                </div>
+              )}
+              <div className="grid header-fields">
                 <TextField
                   type="date"
-                  name="accountingDate"
-                  label="Datum účetního případu"
-                  helperText="Pokud se liší od data plnění"
+                  name="issuedOn"
+                  label="Vystaveno"
+                  required
+                  defaultValue={defaults?.issuedOn ?? dates.issuedOn}
+                  onChange={received ? undefined : (e) => setNumberDate(e.target.value)}
                   slotProps={day}
                 />
+                {received && (
+                  <TextField
+                    type="date"
+                    name="receivedOn"
+                    label="Přijato"
+                    required
+                    defaultValue={evidence ? "" : dates.issuedOn}
+                    onChange={(e) => setNumberDate(e.target.value)}
+                    slotProps={day}
+                  />
+                )}
+                {ordinary && (
+                  <TextField
+                    type="date"
+                    name="suppliedOn"
+                    label="Datum plnění"
+                    required
+                    defaultValue={defaults?.taxableOn ?? from?.date ?? dates.suppliedOn}
+                    slotProps={day}
+                    onChange={(e) => setSupply(e.target.value)}
+                  />
+                )}
+                {ordinary && <AccountingDateField suppliedOn={supply} />}
+                {ordinary && <TextField type="date" name="vatControlStatementDate" label="Datum KH DPH" slotProps={day} />}
+                {linked && (
+                  <TextField
+                    type="date"
+                    name="taxableOn"
+                    label={
+                      kind === "advance-tax" ? "Přijetí úplaty" : kind === "correction" ? "Datum opravy" : "Datum plnění"
+                    }
+                    required
+                    defaultValue={defaults ? (kind === "final" ? defaults.taxableOn : "") : dates.suppliedOn}
+                    onChange={(event) => setSupply(event.target.value)}
+                    slotProps={day}
+                  />
+                )}
+                {kind !== "advance-tax" && (
+                  <TextField
+                    type="date"
+                    name="dueOn"
+                    label="Splatnost"
+                    required={!linked}
+                    defaultValue={defaults?.dueOn ?? dates.dueOn}
+                    slotProps={day}
+                  />
+                )}
               </div>
-            )}
-            <div className="grid header-fields">
-              <TextField
-                type="date"
-                name="issuedOn"
-                label="Vystaveno"
-                required
-                defaultValue={defaults?.issuedOn ?? dates.issuedOn}
-                onChange={received ? undefined : (e) => setNumberDate(e.target.value)}
-                slotProps={day}
-              />
-              {received && (
-                <TextField
-                  type="date"
-                  name="receivedOn"
-                  label="Přijato"
-                  required
-                  defaultValue={evidence ? "" : dates.issuedOn}
-                  onChange={(e) => setNumberDate(e.target.value)}
-                  slotProps={day}
-                />
-              )}
-              {ordinary && (
-                <TextField
-                  type="date"
-                  name="suppliedOn"
-                  label="Datum plnění"
-                  required
-                  defaultValue={defaults?.taxableOn ?? from?.date ?? dates.suppliedOn}
-                  slotProps={day}
-                  onChange={(e) => {
-                    const d = e.target.value;
-                    if (d >= profile.from && d <= profile.through) setSupply(d);
-                  }}
-                />
-              )}
-              {linked && (
-                <TextField
-                  type="date"
-                  name="taxableOn"
-                  label={
-                    kind === "advance-tax" ? "Přijetí úplaty" : kind === "correction" ? "Datum opravy" : "Datum plnění"
-                  }
-                  required
-                  defaultValue={defaults ? (kind === "final" ? defaults.taxableOn : "") : dates.suppliedOn}
-                  onChange={(event) => setSupply(event.target.value)}
-                  slotProps={day}
-                />
-              )}
-              {kind !== "advance-tax" && (
-                <TextField
-                  type="date"
-                  name="dueOn"
-                  label="Splatnost"
-                  required={!linked}
-                  defaultValue={defaults?.dueOn ?? dates.dueOn}
-                  slotProps={day}
-                />
-              )}
-            </div>
-          </fieldset>
+            </fieldset>
+          )}
           <fieldset className="section" disabled={busy}>
             {ordinary && (
-              <div className="grid">
+              <div className="grid header-fields">
                 {received || taxable ? (
                   <TextField
                     select
@@ -713,17 +641,14 @@ function EditorForm({
                 ) : (
                   <span className="help">Tuzemská faktura bez DPH</span>
                 )}
-                {!received && (
-                  <TextField select name="precision" label="Zaokrouhlení celkem" defaultValue="haler" slotProps={select}>
-                    <option value="haler">Na haléře</option>
-                    <option value="koruna">Na celé koruny</option>
-                  </TextField>
-                )}
+                {received && <PostingPresetField received />}
+                {received && <VatClassificationField received onSelect={setClassification} />}
               </div>
             )}
             {ordinary ? (
               <Lines
                 initial={defaults?.lines ?? from?.lines}
+                classification={classification}
                 review={!!evidence}
                 taxable={taxable}
                 byLine={taxable && vatMode === "mixed"}
@@ -792,14 +717,11 @@ function EditorForm({
                 </TextField>
               )}
             </div>
-            {ordinary && (
-              <TextField
-                name="note"
-                label="Interní poznámka"
-                multiline
-                maxRows={6}
-                slotProps={{ htmlInput: { maxLength: 2000 } }}
-              />
+            {!received && ordinary && (
+              <>
+                <IssuedPayment initial={defaults} variableSymbol={identifiers.variableSymbol} edit={refresh} />
+                <InvoiceExtras />
+              </>
             )}
             <output className="summary">{summary.label}</output>
             {defaults?.amount && summary.amount && defaults.amount !== summary.amount && (

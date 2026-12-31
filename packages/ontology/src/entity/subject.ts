@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { DateOnly, Dic, ProfileDay } from "./primitive.js";
 import { BusinessIdentity } from "./party.js";
-import { limits, profile } from "../parameters.js";
+import { limits } from "../parameters.js";
 
 export const SubjectKind = z.enum(["company", "osvc"], { error: "invalid-subject" });
 export type SubjectKind = z.infer<typeof SubjectKind>;
@@ -30,7 +30,7 @@ const statusError = { error: "invalid-vat-status" };
 export const VatSettings = z.discriminatedUnion("vatStatus", [payer, other], statusError);
 // The opening state has no known start date. Later changes have an effective day.
 // A change can predate the first year of invoicing in this book.
-export const VatDay = DateOnly.refine((value) => value <= profile.through, "invalid-period");
+export const VatDay = DateOnly;
 const effectiveDate = { from: VatDay.nullable() };
 const payerPeriod = payer.extend(effectiveDate);
 const otherPeriod = other.extend(effectiveDate);

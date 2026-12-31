@@ -47,6 +47,15 @@ function agendas(): RouteObject[] {
           lazy: async () => ({ Component: (await import("./DocumentSettings.js")).DocumentSettings }),
         },
         {
+          path: "chart-of-accounts",
+          lazy: async () => ({ Component: (await import("./ChartOfAccounts.js")).ChartOfAccounts }),
+        },
+        {
+          path: "posting-presets",
+          lazy: async () => ({ Component: (await import("./PostingPresets.js")).PostingPresets }),
+        },
+        { path: "posting-defaults", element: <Navigate to="../posting-presets" replace /> },
+        {
           path: "documents/appearance",
           lazy: async () => ({ Component: (await import("./Appearance.js")).Appearance }),
         },
@@ -71,6 +80,8 @@ function agendas(): RouteObject[] {
     })),
     { path: segments.invoice + "/new", element: <AgendaRoute key="invoice" page="invoice" form="issue" /> },
     { path: segments.purchase + "/new", element: <AgendaRoute key="purchase" page="purchase" form="receive" /> },
+    { path: segments.invoice + "/:record/edit", element: <AgendaRoute key="edit-invoice" page="invoice" form="edit" /> },
+    { path: segments.purchase + "/:record/edit", element: <AgendaRoute key="edit-purchase" page="purchase" form="edit" /> },
     ...(["issuedAdvance", "receivedAdvance"] as const).flatMap((page) => [
       { path: segments[page] + "/new", element: <AgendaRoute key={page} page={page} form={page} /> },
       { path: segments[page] + "/:record", element: <AgendaRoute key={page} page={page} /> },

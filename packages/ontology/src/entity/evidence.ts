@@ -42,6 +42,8 @@ export const Observation = z.strictObject({
   dueOn: observed,
   taxableOn: observed,
   variableSymbol: observed,
+  constantSymbol: observed,
+  specificSymbol: observed,
   bankAccount: observed,
   orderReference: observed,
   customerCode: observed,

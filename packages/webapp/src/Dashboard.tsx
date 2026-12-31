@@ -8,7 +8,7 @@ import Paid from "@mui/icons-material/CheckCircleOutline";
 import Open from "@mui/icons-material/Schedule";
 import { Link } from "react-router";
 import type { Workspace } from "@open-accounting/cloud";
-import { needsDeclaration, periodAt, profile, receivables, totals } from "@open-accounting/ontology";
+import { invoiceTotal, needsDeclaration, periodAt, receivables, totals } from "@open-accounting/ontology";
 import { regimeLabel, vatLabel } from "./RegimeForm.js";
 import { money, date } from "./display.js";
 import { agendaPath, documentPath, pages } from "./paths.js";
@@ -83,10 +83,7 @@ export const Dashboard = memo(function Dashboard({
   today: string;
 }) {
   const { book, role } = workspace;
-  const period = periodAt(
-    book.company,
-    today < profile.from ? profile.from : today > profile.through ? profile.through : today,
-  );
+  const period = periodAt(book.company, today);
   const incomplete = needsDeclaration(book.company);
   const amounts = useMemo(() => totals.run(receivables.run(book, today)), [book, today]);
   const cards = [
@@ -142,7 +139,7 @@ export const Dashboard = memo(function Dashboard({
             number: i.number,
             day: i.issuedOn,
             name: i.buyer.name,
-            amount: i.claim.original,
+            amount: invoiceTotal(i),
           }))}
         />
         <RecentInvoices
@@ -154,7 +151,7 @@ export const Dashboard = memo(function Dashboard({
             number: i.number,
             day: i.receivedOn,
             name: i.supplier.name,
-            amount: i.tax.gross,
+            amount: invoiceTotal(i),
           }))}
         />
       </RecentLists>

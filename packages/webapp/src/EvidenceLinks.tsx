@@ -90,7 +90,9 @@ export function Connections({ desk, rows, doc, used, locked, disabled, children 
         target.type === primary.type &&
         options.some((option) => option.kind === primary.kind && sameTarget(target, option)),
     );
-  const directions = primary?.type === "record" ? evidenceDirections(doc, book.company) : [];
+  const directions = primary?.type === "record"
+    ? evidenceDirections(doc, book.company).filter((direction) => direction !== "issued" || primary.kind === "invoice")
+    : [];
   const destinations =
     primary?.type === "activity"
       ? [{ label: actions[primary.kind][0], path: root + "/orders/new?kind=" + primary.kind + "&document=" + doc.id }]

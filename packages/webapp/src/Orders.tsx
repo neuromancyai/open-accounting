@@ -14,7 +14,6 @@ import {
   remainingQuantity,
   czk,
   minor,
-  profile,
   documentRows,
   type Activity,
   type BusinessEvent,
@@ -422,8 +421,7 @@ function Detail({ desk, event: a }: { desk: Desk; event: Activity }) {
         a.kind === "supply" &&
         !invoice &&
         !invoicedSupply(state, a.id) &&
-        (issued || role === "buyer") &&
-        (a.date >= profile.from && a.date <= profile.through ? (
+        (issued || role === "buyer") && (
           <div>
             <Button
               variant="contained"
@@ -433,9 +431,7 @@ function Detail({ desk, event: a }: { desk: Desk; event: Activity }) {
               {issued ? "Vystavit fakturu" : "Přijmout fakturu"}
             </Button>
           </div>
-        ) : (
-          <p>Datum plnění je mimo aktuální účetní období</p>
-        ))}
+        )}
       {(parents.length > 0 || children.length > 0) && (
         <section className="stack">
           <h3>Průběh obchodu</h3>

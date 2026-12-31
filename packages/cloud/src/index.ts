@@ -1,6 +1,9 @@
 import { editTask, readTask, taskMembers } from "./tasks.js";
 import { contactHistory, commentContact } from "./contactHistory.js";
 import { loadSeriesHistory } from "./numberSeriesHistory.js";
+import { updateLedgerAccount } from "./chartOfAccounts.js";
+import { changeInvoice } from "./invoices.js";
+import { postingPresetHistory, updatePostingPreset } from "./postingPresets.js";
 import { createEconomicRegistry } from "./contactRegistry.js";
 import { createVatLookup, type VatLookup } from "./vatRegistry.js";
 import { InitialSubject } from "./onboarding.js";
@@ -355,6 +358,15 @@ export function createApp({ db, origin, send, lookup, search, vatLookup = create
     .post("/api/companies/:id/documents", async ({ em, actor, params, body }) =>
       updateDocuments(em, await actor(), params.id, body),
     )
+    .post("/api/companies/:id/chart-of-accounts", async ({ em, actor, params, body }) =>
+      updateLedgerAccount(em, await actor(), params.id, body),
+    )
+    .post("/api/companies/:id/posting-presets", async ({ em, actor, params, body }) =>
+      updatePostingPreset(em, await actor(), params.id, body),
+    )
+    .get("/api/companies/:id/posting-presets/:preset/history", async ({ em, actor, params }) =>
+      postingPresetHistory(em, await actor(), params.id, params.preset),
+    )
     .get("/api/companies/:id/number-series/:series/history", async ({ em, actor, params }) => {
       const { unit } = await subjectAccess(em, await actor(), params.id);
       const series = NumberSeries.parse(unit.identity.documents?.series ?? defaultSeries());
@@ -507,6 +519,11 @@ export function createApp({ db, origin, send, lookup, search, vatLookup = create
       previews.render(em, await actor(), params, body, "pdf"),
     )
     .get("/api/companies/:id/book", async ({ em, actor, params }) => workspace(em, await actor(), params.id))
+    .post("/api/companies/:id/invoices", async ({ em, actor, params, body }) => {
+      const updated = await changeInvoice(em, await actor(), params.id, body);
+      stats.invalidate();
+      return updated;
+    })
     .post("/api/companies/:id/commands", async ({ em, actor, params, body }) => {
       check(body && typeof body === "object", 400, "invalid-request");
       const mutation = body as Mutation;

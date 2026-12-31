@@ -90,7 +90,9 @@ type Trial = ReturnType<typeof simulate.run>;
 type Writes = Pick<Trial, "preview" | "entries" | "records">;
 function trial(ws: Workspace, evidence: EvidenceState, change: ChangeSet, actor: Actor) {
   return simulate.run(
-    { book: ws.book, contacts: ws.contacts, bankAccounts: ws.documents.bankAccounts, series: ws.documents.series, evidence },
+    { book: ws.book, contacts: ws.contacts, bankAccounts: ws.documents.bankAccounts,
+      series: ws.documents.series, postingPresets: ws.documents.postingPresets,
+      postingDefaults: ws.documents.postingDefaults, evidence },
     change,
     actor.user,
     Date.now(),

@@ -1,5 +1,5 @@
 import { TemplatePreview } from "./DocumentFiles.js";
-import { InvoiceDownload } from "./InvoicePdf.js";
+import { InvoiceDownloads } from "./InvoicePdf.js";
 import { useWork } from "./WorkSession.js";
 import { useState } from "react";
 import { useOutletContext } from "react-router";
@@ -19,7 +19,7 @@ const PreviewHeader = styled(DialogTitle)({
   "& strong": { marginRight: "auto" },
   "@media(max-width:600px)": { padding: 12, gap: 6 },
 });
-export function InvoicePreview({ invoice, remaining }: { invoice: Invoice; remaining: string }) {
+export function InvoicePreview({ invoice }: { invoice: Invoice }) {
   const { workspace: { documents } } = useOutletContext<Context>();
   const template = documents.templateId ?? documents.layout;
   const [open, setOpen] = useState(false);
@@ -47,8 +47,8 @@ export function InvoicePreview({ invoice, remaining }: { invoice: Invoice; remai
             </IconButton>
           </PreviewHeader>
           <DialogContent dividers>
-            <InvoiceDownload template={template} invoice={invoice} remaining={remaining} draft={draft} />
-            <TemplatePreview template={template} invoice={invoice} remaining={remaining} draft={draft} />
+            <InvoiceDownloads template={template} invoice={invoice} draft={draft} />
+            <TemplatePreview template={template} invoice={invoice} draft={draft} />
           </DialogContent>
         </Dialog>
       )}

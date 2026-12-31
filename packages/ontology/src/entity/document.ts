@@ -1,12 +1,11 @@
 import { z } from "zod";
-import { Amount, DateOnly, ProfileDay, requiredText } from "./primitive.js";
+import { Amount, DateOnly, Direction, ProfileDay, requiredText } from "./primitive.js";
 import { Company } from "./subject.js";
 import { Party } from "./party.js";
 import { RegisteredBankAccount } from "./bankAccount.js";
 import { DocumentBankAccount, DocumentReference, NumberSeriesReference, NumberSeriesSnapshot, Rate } from "./invoice.js";
 
-export const Direction = z.enum(["issued", "received"]);
-export type Direction = z.infer<typeof Direction>;
+export { Direction };
 export const DocumentKind = z.enum(["invoice", "advance", "receipt", "other", "advance-tax", "final", "correction"]);
 export type DocumentKind = z.infer<typeof DocumentKind>;
 const Common = NumberSeriesReference.extend({

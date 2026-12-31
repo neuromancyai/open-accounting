@@ -112,7 +112,7 @@ export const simulate = {
           effects.push({ operation: id, kind: "contact", target: key, before: previous ?? null, after: next });
           continue;
         }
-        const next = execute(book, c);
+        const next = execute(book, c, initial.postingPresets, initial);
         const result = commandResult(next, c.type);
         let inputs: unknown;
         if ("reference" in result) {
@@ -157,7 +157,11 @@ export const simulate = {
     }
     const preview: Preview = { sources, effects };
     return {
-      state: { book, contacts, evidence, bankAccounts: initial.bankAccounts, series: initial.series },
+      state: {
+        book, contacts, evidence,
+        bankAccounts: initial.bankAccounts, series: initial.series, postingPresets: initial.postingPresets,
+        postingDefaults: initial.postingDefaults,
+      },
       preview,
       records,
       entries: evidence.history.slice(initial.evidence.history.length),

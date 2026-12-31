@@ -9,7 +9,6 @@ import Add from "@mui/icons-material/Add";
 import Remove from "@mui/icons-material/DeleteOutline";
 import { useForm, useWatch, useFieldArray, type UseFormReturn, type Control } from "react-hook-form";
 import { exampleInvoice, examples, sampleData, type SampleData, type ExampleId } from "@open-accounting/cloud/invoiceExamples";
-import { outstanding } from "@open-accounting/ontology";
 import type { Context } from "./Workspace.js";
 import { api, actions, useAppDispatch } from "./state.js";
 import { builtinThemes, isBuiltin as builtin } from "@open-accounting/render/themes";
@@ -130,6 +129,10 @@ function ExampleEditor({ form }: { form: UseFormReturn<SampleData> }) {
         <TextField label="Sídlo odběratele" {...bind("seat")} slotProps={shrink} />
         <TextField label="Bankovní účet" {...bind("bankAccount")} slotProps={shrink} />
         <TextField label="Variabilní symbol" {...bind("variableSymbol")} slotProps={shrink} />
+        <TextField label="Konstantní symbol" {...bind("constantSymbol")}
+          slotProps={{ ...shrink, htmlInput: { inputMode: "numeric", maxLength: 4 } }} />
+        <TextField label="Specifický symbol" {...bind("specificSymbol")}
+          slotProps={{ ...shrink, htmlInput: { inputMode: "numeric", maxLength: 10 } }} />
       </div>
       <TextField select label="DPH" {...bind("rate")} slotProps={select} defaultValue={form.getValues("rate")}>
         <option value="21">21 %</option>
@@ -142,9 +145,8 @@ function ExampleEditor({ form }: { form: UseFormReturn<SampleData> }) {
             <TextField label="Položka" {...bind(`items.${i}.description`)} slotProps={shrink} />
             <TextField
               label="Množství"
-              type="number"
               {...bind(`items.${i}.quantity`)}
-              slotProps={{ ...shrink, htmlInput: { min: 1, step: 1 } }}
+              slotProps={{ ...shrink, htmlInput: { inputMode: "decimal" } }}
             />
             <TextField
               label="Cena za MJ v Kč"
@@ -257,7 +259,7 @@ function Canvas({ choice }: { choice: string }) {
       {editing && !invoice && <ExampleEditor form={form} />}
       <div className="paper" data-preview-content>
         {invoice ? (
-          <TemplatePreview key={choice} template={choice} invoice={invoice} remaining={outstanding(book, invoice)} />
+          <TemplatePreview key={choice} template={choice} invoice={invoice} />
         ) : (
           <SamplePreview control={form.control} choice={choice} />
         )}

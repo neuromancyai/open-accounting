@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type RefObject } from "react";
 import { Alert, Autocomplete, Button, InputAdornment, LinearProgress, TextField } from "@mui/material";
 import { styled } from "@mui/material/styles";
 import Add from "@mui/icons-material/Add";
+import Business from "@mui/icons-material/BusinessOutlined";
 import Edit from "@mui/icons-material/Edit";
 import Search from "@mui/icons-material/SearchRounded";
 import { useOutletContext, useSearchParams } from "react-router";
@@ -14,6 +15,8 @@ import { ContactPage, fromRegistry, type ContactEditorRequest } from "./ContactP
 import { ContactDialog } from "./ContactDialog.js";
 import { contactRows, ContactTable, type ContactSort } from "./ContactTable.js";
 import { ContactHistory } from "./ContactHistory.js";
+import { EvidenceSection, type SectionHandle } from "./EvidenceSection.js";
+import { InvoiceField } from "./InvoiceField.js";
 import { RegisterPanel } from "./Agendas.styles.js";
 import { RegisterPagination } from "./RegisterTable.js";
 import { Content, Tools } from "./layout.js";
@@ -24,7 +27,12 @@ const Grid = styled("div")({
   gridTemplateColumns: "1fr 1fr",
   gap: 14,
   "@media(max-width:550px)": { gridTemplateColumns: "1fr" },
+  "&.buyer": {
+    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+    "& > :first-child": { gridColumn: "1/-1" },
+  },
 });
+const BuyerName = styled("span")({ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" });
 const PartySection = styled("section")({
   display: "grid",
   gap: 16,
@@ -171,12 +179,16 @@ export function PartnerFields({
   suggestedBankAccount,
   openContact,
   compact = false,
+  editingInvoice = false,
+  sectionRef,
   requireDic,
 }: {
   received: boolean;
   onEdit: () => void;
   initial?: Party;
   compact?: boolean;
+  editingInvoice?: boolean;
+  sectionRef?: RefObject<SectionHandle | null>;
   requireDic?: boolean;
   onPartyChange?: (party: Party) => void;
   suggestedBankAccount?: string;
@@ -185,8 +197,16 @@ export function PartnerFields({
   const { workspace } = useOutletContext<Context>();
   const [party, update] = useState<Party>(initial ?? blank);
   const [lookup, setLookup] = useState<string>();
-  const entries = useMemo(() => contactOptions(workspace), [workspace]);
+  const localSection = useRef<SectionHandle>(null);
+  const section = sectionRef ?? localSection;
+  const directoryOnly = compact && !received;
+  const entries = useMemo(() => directoryOnly
+    ? [...workspace.contacts].sort((a, b) => a.name.localeCompare(b.name, "cs"))
+    : contactOptions(workspace), [directoryOnly, workspace]);
   const linked = workspace.contacts.find((c) => c.id === party.contactId);
+  // An unchanged older invoice can still carry its original, unlinked buyer.
+  const needsSelection = directoryOnly && !party.contactId && !(editingInvoice && party === initial);
+  const selectionError = needsSelection ? "Vyberte odběratele z adresáře nebo přidejte nového" : undefined;
   const partnerLabel = received ? "Dodavatel" : "Odběratel";
   const change = (next: Party) => {
     update(next);
@@ -199,18 +219,24 @@ export function PartnerFields({
         ? { contactId: c.id, contactRevision: c.revision, name: c.name, seat: c.seat, dic: c.dic, ico: c.ico }
         : compact ? blank : { ...party, contactId: undefined, contactRevision: undefined },
     );
-  return (
-    <PartySection className={compact ? "invoice-party" : undefined}>
+  const fields = (
+    <PartySection className={compact ? "invoice-party" : undefined}
+      onInvalidCapture={(event) => {
+        const input = event.target;
+        if (!section.current || !(input instanceof HTMLInputElement)) return;
+        if (input.closest(".MuiCollapse-hidden")) event.preventDefault();
+        section.current.reveal(input);
+      }}>
       <div className="picker">
         <Autocomplete<Entry, false, false, boolean>
           fullWidth
-          freeSolo={compact}
+          freeSolo={compact && !directoryOnly}
           forcePopupIcon
           inputValue={compact ? party.name : undefined}
           onInputChange={(_, name, reason) => {
             if (!compact || (reason !== "input" && reason !== "clear")) return;
             // Editing a registered name starts a new, unlinked party.
-            change({ ...(linked || reason === "clear" ? blank : party), name });
+            change({ ...(directoryOnly || linked || reason === "clear" ? blank : party), name });
           }}
           options={entries}
           value={linked ?? null}
@@ -223,7 +249,13 @@ export function PartnerFields({
             if (typeof c !== "string") pick(c);
           }}
           renderInput={(p) => compact ? (
-            <TextField {...p} required name="name" label={partnerLabel} placeholder="Název, IČO nebo DIČ" />
+            <InvoiceField {...p} required name="name" value={party.name} label={directoryOnly ? "Název" : partnerLabel}
+              placeholder="Název, IČO nebo DIČ"
+              selectionError={selectionError}
+              inputRef={(input: HTMLInputElement | null) => {
+                input?.setCustomValidity(selectionError ?? "");
+              }}
+            />
           ) : <TextField {...p} label={linked ? "Propojený kontakt" : "Vybrat z kontaktů"} />}
         />
         <Button
@@ -238,14 +270,14 @@ export function PartnerFields({
       </div>
       <input type="hidden" name="contactId" value={party.contactId ?? ""} />
       <input type="hidden" name="contactRevision" value={party.contactRevision ?? ""} />
-      <Grid className="party-details">
+      <Grid className={directoryOnly ? "party-details buyer" : "party-details"}>
         {(["name", "seat", "ico", "dic"] as const).filter((k) => !compact || k !== "name").map((k) => (
-          <TextField
+          <InvoiceField
             key={k}
             name={k}
-            required={k === "name" || k === "seat" || (k === "dic" && requireDic)}
+            required={k === "name" || (k === "seat" && !directoryOnly) || (k === "dic" && requireDic)}
             value={party[k] ?? ""}
-            slotProps={{ input: { readOnly: !!linked } }}
+            slotProps={{ input: { readOnly: directoryOnly || !!linked } }}
             onChange={(e) => change({ ...party, [k]: e.target.value, contactId: undefined, contactRevision: undefined })}
             label={k === "name" ? partnerLabel : labels[k]}
           />
@@ -268,5 +300,13 @@ export function PartnerFields({
         />
       )}
     </PartySection>
+  );
+  if (!directoryOnly) return fields;
+  const buyerName = !needsSelection && party.name.trim();
+  return (
+    <EvidenceSection ref={section} icon={<Business />} defaultExpanded
+      title={<>{partnerLabel}{buyerName && <BuyerName className="count" title={buyerName}>{buyerName}</BuyerName>}</>}>
+      {fields}
+    </EvidenceSection>
   );
 }

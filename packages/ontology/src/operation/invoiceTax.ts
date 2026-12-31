@@ -33,3 +33,8 @@ export function invoiceTaxTotal(rate: InvoiceRate, parts: InvoiceTaxPart[]): Inv
 export function invoiceTaxBreakdown({ tax }: Invoice | ReceivedInvoice): InvoiceTaxPart[] {
   return tax.rate === "mixed" ? tax.breakdown : [tax];
 }
+
+/** Original payable, including supplier adjustments or the issuer's rounding. */
+export function invoiceTotal(invoice: Invoice | ReceivedInvoice) {
+  return "claim" in invoice ? invoice.claim.original : invoice.supplierTotal ?? invoice.tax.gross;
+}

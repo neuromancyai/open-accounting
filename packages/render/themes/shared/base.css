@@ -35,6 +35,8 @@ h1 { margin: 0 }
 .pair + .pair { margin-top: 4px }
 .pair span { color: var(--muted) }
 .pair b { font-weight: 550; text-align: right }
+.terms .pair span { flex-shrink: 0 }
+.dates:not(:only-child) { display: flex; flex-direction: column; justify-content: space-between }
 .dates:only-child { grid-column: 1/-1; display: flex; justify-content: space-between }
 .dates:only-child .pair { display: grid; gap: 4px; margin: 0 }
 .dates:only-child b { text-align: left }

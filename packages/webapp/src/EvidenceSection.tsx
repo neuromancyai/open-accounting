@@ -8,7 +8,7 @@ import { border } from "./theme.js";
 export type SectionHandle = { reveal: (input: HTMLElement) => void };
 type Props = {
   ref?: Ref<SectionHandle>;
-  title: string;
+  title: ReactNode;
   icon: ReactNode;
   count?: number;
   warnings?: number;
@@ -110,6 +110,7 @@ const Panel = styled(Accordion)(({ theme }) => ({
   },
   "& .MuiAccordionSummary-content": {
     display: "flex",
+    minWidth: 0,
     alignItems: "center",
     gap: 9,
     margin: 0,

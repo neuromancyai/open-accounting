@@ -7,14 +7,16 @@ const issuedInvoice = { documentType: "invoice", direction: "issued" } as const 
 const date = (v: string) => v.split("-").reverse().join(".");
 const money = (v: string) => v.replace(".", ",");
 const paymentMethods = { transfer: "Bankovní převod", cash: "Hotově", card: "Kartou", other: "Jiná forma úhrady" };
-function paymentFields(method: string, account: string, amount: string) {
+export function invoiceIban(account: string) {
   const key = bankAccountKey(account);
   // bankAccountKey normalizes both domestic formats to the 20-digit Czech BBAN.
   // For the IBAN check digits, CZ00 expands to 123500.
-  const iban = /^\d{20}$/.test(key)
+  return /^\d{20}$/.test(key)
     ? "CZ" + String(98n - BigInt(key + "123500") % 97n).padStart(2, "0") + key
     : key;
-  return { method, iban, amount, displayAmount: money(amount), currency: "CZK" };
+}
+function paymentFields(method: string, account: string, amount: string) {
+  return { method, iban: invoiceIban(account), amount, displayAmount: money(amount), currency: "CZK" };
 }
 export function invoiceFields(i: Invoice, remaining = i.claim.original, draft = false) {
   const fields = ({ name, seat, ico, dic }: Invoice["buyer"]) => ({ name, seat, ico: ico ?? "", dic });
@@ -38,6 +40,8 @@ export function invoiceFields(i: Invoice, remaining = i.claim.original, draft = 
     payment: paymentFields(i.paymentMethod ?? "", i.bankAccount ?? "", remaining),
     bankAccount: i.bankAccount ?? "",
     variableSymbol: i.variableSymbol ?? "",
+    constantSymbol: i.constantSymbol ?? "",
+    specificSymbol: i.specificSymbol ?? "",
     hasVat: i.rate !== null,
     rate: i.rate === "mixed" ? taxGroups.map((tax) => tax.rate).join(" / ") : (i.rate ?? ""),
     taxGroups,
@@ -70,6 +74,8 @@ export const sample: PreviewFields = {
   suppliedOn: "01.03.2026",
   dueOn: "15.03.2026",
   variableSymbol: "1",
+  constantSymbol: "",
+  specificSymbol: "",
   bankAccount: "123456789/0100",
   paymentMethod: "Bankovní převod",
   payment: paymentFields("transfer", "123456789/0100", "121.00"),

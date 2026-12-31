@@ -1,4 +1,4 @@
-/** Coverage interval for these interpretations, not a claim about commencement or repeal. */
+/** Research snapshot and annual declaration year. Document dates can cross these boundaries. */
 export const profile = {
   id: "cz.domestic.b2b.2026",
   from: "2026-01-01",

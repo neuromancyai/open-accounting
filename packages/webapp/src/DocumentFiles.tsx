@@ -243,10 +243,9 @@ const Preview = styled("div")({
   "& .MuiLinearProgress-root": { position: "absolute", inset: "0 0 auto" },
 });
 const Frame = styled("iframe")({ display: "block", width: "100%", height: "68vh", border: 0, background: "#fff" });
-export function TemplatePreview({ invoice, template, remaining, draft, debounce = false }: {
+export function TemplatePreview({ invoice, template, draft, debounce = false }: {
   invoice: Invoice;
   template: string;
-  remaining?: string;
   draft?: boolean;
   debounce?: boolean;
 }) {
@@ -255,7 +254,7 @@ export function TemplatePreview({ invoice, template, remaining, draft, debounce 
   const form = useRef<HTMLFormElement>(null);
   const [loading, setLoading] = useState(false);
   const url = templateUrl(scope, template, "preview.html");
-  const data = JSON.stringify({ invoice, remaining, draft });
+  const data = JSON.stringify({ invoice, draft });
 
   // Debounce edits to the gallery sample, but load saved invoices immediately.
   useEffect(() => {

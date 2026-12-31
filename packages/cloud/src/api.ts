@@ -14,6 +14,12 @@ import type {
   NumberedKind,
   NumberRule,
   NumberSeries,
+  LedgerAccount,
+  LedgerAccountInput,
+  PostingDefaults,
+  PostingPreset,
+  PostingPresetInput,
+  PostingPresetRef,
   Command,
   Company,
   Declaration,
@@ -46,17 +52,35 @@ export type RecognitionView =
   | { status: "recognized"; method: "ai" | "isdoc"; data: RecognitionData; at: number; comparison?: never };
 export type Library = EvidenceReferences & { recognition: Record<string, RecognitionView> };
 export type Mutation = { requestId: string; command: Command; pdf?: Upload; supplyId?: string; evidenceId?: string };
+export type InvoiceChange = { id: string; revision: number } & (
+  | { type: "update"; command: Extract<Command, { type: "issue" | "receive" }> }
+  | { type: "delete" }
+);
 export type DocumentSettings = {
   series: NumberSeries;
+  chartOfAccounts: LedgerAccount[];
+  postingDefaults: PostingDefaults;
+  deletedLedgerAccountRevisions?: Record<string, number>;
+  postingPresets: PostingPreset[];
+  postingPresetVersion?: 2;
   layout: InvoiceLayout;
   templateId?: string;
   bankAccounts?: RegisteredBankAccount[];
 };
 export type DocumentSettingsChange =
-  | Omit<DocumentSettings, "bankAccounts">
+  | Pick<DocumentSettings, "postingDefaults">
+  | Pick<DocumentSettings, "series" | "layout" | "templateId">
   | { series: NumberSeries; previous?: { id: string; version: number }[] }
   | Pick<DocumentSettings, "layout" | "templateId">
   | { bankAccounts: RegisteredBankAccount[] };
+export type LedgerAccountChange =
+  | { type: "create"; data: LedgerAccountInput }
+  | { type: "update"; data: LedgerAccountInput; revision: number }
+  | { type: "delete"; code: string; revision: number };
+export type PostingPresetChange =
+  | { type: "create"; data: PostingPresetInput }
+  | ({ type: "update"; data: PostingPresetInput } & PostingPresetRef)
+  | ({ type: "retire" } & PostingPresetRef);
 export type Workspace = { book: Book; role: Role; documents: DocumentSettings; contacts: Contact[]; files: FileInfo[] };
 export type RegistryPreview = EconomicSubject;
 export type KeyAction = "backup" | "codes" | "cancel" | "remove";
@@ -94,6 +118,8 @@ export interface Api extends AuthApi {
   vat: [VatHistoryChange, Workspace];
   registration: [Registration, Workspace];
   documents: [DocumentSettingsChange, Workspace];
+  "chart-of-accounts": [LedgerAccountChange, LedgerAccount[]];
+  "posting-presets": [PostingPresetChange, PostingPreset[]];
   book: [undefined, Workspace];
   evidence: [{ requestId: string; action: EvidenceAction; revision: number }, EvidenceState];
   intake: [{ requestId: string; upload: Upload }, EvidenceState];
@@ -101,6 +127,7 @@ export interface Api extends AuthApi {
   deleteContact: [{ contactId: string; revision: number }, Workspace];
   files: [{ source: string | null; upload: Upload }, Workspace];
   commands: [Mutation, Workspace];
+  invoices: [InvoiceChange, Workspace];
 }
 
 export type Actor = {
@@ -119,6 +146,10 @@ export type NumberSeriesHistoryEntry =
   | { type: "initial"; after: HistoricalSeries }
   | { type: "change"; actor: Actor; time: number; before: HistoricalSeries | null; after: HistoricalSeries }
   | { type: "removed"; actor: Actor; time: number; before: HistoricalSeries; after: null };
+export type PostingPresetHistoryEntry =
+  | { type: "initial"; after: PostingPreset }
+  | { type: "change"; actor: Actor; time: number; before: PostingPreset | null; after: PostingPreset }
+  | { type: "retired"; actor: Actor; time: number; before: PostingPreset; after: null };
 export type Phase = "draft" | "review" | "committed" | "discarded" | "stale";
 export type WorkSnapshot = {
   author: Actor;

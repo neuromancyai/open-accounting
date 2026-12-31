@@ -218,20 +218,24 @@ function sequential(rule: NumberRule, kind: NumberedKind) {
   return rule.direction === "issued" && (perType(rule) ? kind !== "advance" : rule.kinds.some((k) => k !== "advance"));
 }
 
+function counterPeriod(rule: NumberRule, date: string) {
+  return date.slice(0, rule.reset === "yearly" ? 4 : rule.reset === "monthly" ? 7 : 0);
+}
+
 function counterFor(
   rule: NumberRule, date: string, records: readonly NumberedRecord[],
   kind: NumberedKind, advanceIds: ReadonlySet<string>,
 ) {
   const pattern = parts(rule.template);
   requireFact(pattern, "series-template");
-  const period = rule.reset === "yearly" ? 4 : rule.reset === "monthly" ? 7 : 0;
+  const period = counterPeriod(rule, date);
   const separate = perType(rule);
   const inOrder = sequential(rule, kind);
   let next = rule.first;
   for (const row of records) {
     if (row.numberSeriesId && row.numberSeriesId !== rule.id) continue;
     const savedOn = rule.direction === "received" ? (row.receivedOn ?? row.issuedOn) : row.issuedOn;
-    if (savedOn.slice(0, period) !== date.slice(0, period)) continue;
+    if (counterPeriod(rule, savedOn) !== period) continue;
     // Match historical numbers against their own type, even when they share a counter.
     const savedKind = advanceIds.has(row.id) ? "advance" : numberedKind(row.kind ?? "invoice");
     if (separate && savedKind !== kind) continue;
@@ -281,7 +285,22 @@ export function numberSeriesSnapshot(book: Book, rule: NumberRule, kind: Documen
   return { numberSeriesVersion: rule.version ?? 1, ...(consumed && { sequenceNumber: value }) };
 }
 
-export function pinNumberSeries(book: Book, series: NumberSeries, command: Command, result: NumberedRecord) {
+export function pinNumberSeries(
+  book: Book, series: NumberSeries, command: Command, result: NumberedRecord, previous?: NumberedRecord,
+) {
+  // Keep the original rule revision on edit, including retired rules. A number
+  // moved across a reset is a manual override in the new period.
+  if (previous && result.number === previous.number &&
+      (!result.numberSeriesId || result.numberSeriesId === previous.numberSeriesId)) {
+    result.numberSeriesId = previous.numberSeriesId;
+    result.numberSeriesVersion = previous.numberSeriesVersion;
+    const rule = series.find((item) => item.id === previous.numberSeriesId);
+    const from = previous.receivedOn ?? previous.issuedOn;
+    const to = result.receivedOn ?? result.issuedOn;
+    if (from === to || (rule && counterPeriod(rule, from) === counterPeriod(rule, to)))
+      result.sequenceNumber = previous.sequenceNumber;
+    return;
+  }
   const selected = validateNumberSeries(series, command);
   if (selected) Object.assign(result, numberSeriesSnapshot(book, selected.rule, selected.kind, result));
 }

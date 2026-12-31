@@ -13,14 +13,18 @@ import { darken, styled } from "@mui/material/styles";
 import Add from "@mui/icons-material/Add";
 import Search from "@mui/icons-material/SearchRounded";
 import Attachment from "@mui/icons-material/AttachFile";
+import Schedule from "@mui/icons-material/Schedule";
 import Sale from "@mui/icons-material/NorthEast";
 import Purchase from "@mui/icons-material/SouthWest";
 import { Link, useOutletContext, useSearchParams } from "react-router";
 import {
   bankAccountKey,
+  invoiceProgress,
   signedMinor,
   type Book,
   type DocumentRow,
+  type Invoice,
+  type ReceivedInvoice,
   type Register,
   type Receivable,
   documentRows,
@@ -31,6 +35,8 @@ import { agendaPath, isAdvance } from "./paths.js";
 import { invoiceKinds, isInvoiceKind, kinds, registerFor, rowLink } from "./documentForm.js";
 import { useAbsoluteNavigate } from "./navigation.js";
 import { Detail, ReceivedDetail } from "./Agendas.js";
+import { DeleteInvoice } from "./InvoiceActions.js";
+import { useWork } from "./WorkSession.js";
 import { RegisterPagination, RegisterTable, type RegisterColumn } from "./RegisterTable.js";
 import { PurchaseDetail, RegisterPanel } from "./Agendas.styles.js";
 import { Tools, StatusChip } from "./layout.js";
@@ -169,7 +175,7 @@ const Area = styled("div")({
   "@container (max-width: 850px)": {
     "& > .register": { flexBasis: 320 },
     "& .tools": { flexWrap: "wrap" },
-    "& .tools .MuiTextField-root": { flex: "1 1 27%", maxWidth: "none" },
+    "& .tools .MuiTextField-root": { flex: "1 1 22%", maxWidth: "none" },
     "& .tools .search": { flexBasis: "100%" },
   },
   "@container (max-width: 540px)": {
@@ -261,7 +267,7 @@ function OtherDetail({
       </PurchaseDetail>
       <div className="files">
         {received && <Files source={row.id} />}
-        {next && write && (
+        {received && next && write && (
           <Button
             component={Link}
             state={{ overlay: true }}
@@ -290,7 +296,7 @@ function documentColumns(issued: boolean): RegisterColumn<SortKey>[] {
     ["contact", issued ? "Odběratel" : "Dodavatel", "auto"],
     ["date", issued ? "Vystaveno" : "Přijato", 116],
     ["dueOn", "Splatnost", 110],
-    ["status", "Stav úhrady", 126],
+    ...(issued ? [["status", "Stav úhrady", 126] as const] : []),
     ["amount", "Celkem", 150, "right"],
   ];
 }
@@ -307,16 +313,19 @@ const Item = memo(function Item({
   href,
   active,
   attached,
-  status,
+  state,
+  deletable,
 }: {
   row: DocumentRow;
   href: string;
   active: boolean;
   attached: boolean;
-  status?: Receivable["status"];
+  state?: { status: Receivable["status"]; pendingPosting: boolean };
+  deletable?: ReadonlyMap<string, Invoice | ReceivedInvoice>;
 }) {
   const navigate = useAbsoluteNavigate();
   const issued = row.direction === "issued";
+  const invoice = deletable?.get(row.id);
   const amount = money(row.amount) + " Kč";
   const cls =
     row.kind === "advance"
@@ -332,11 +341,14 @@ const Item = memo(function Item({
       className={cls + (active ? " selected" : "")}
       sx={{ cursor: "pointer" }}
       onClick={(e) => {
-        if (!(e.target as Element).closest("a") && !e.ctrlKey && !e.metaKey) void navigate(href);
+        const target = e.target as Element;
+        if (!e.currentTarget.contains(target) || target.closest("a, button")) return;
+        if (!e.ctrlKey && !e.metaKey) void navigate(href);
       }}
     >
       <TableCell>
         <Link className="truncate" data-open={row.id} to={href} title={row.number}>
+          {state?.pendingPosting && <Schedule color="action" titleAccess="Čeká na zaúčtování" />}
           {row.number}
         </Link>
       </TableCell>
@@ -353,18 +365,25 @@ const Item = memo(function Item({
       </TableCell>
       <TableCell>
         <span className="truncate" title={row.party.name}>
-          {attached && <Attachment titleAccess="Přiložené PDF" />}
+          {!issued && attached && <Attachment titleAccess="Přiložené PDF" />}
           {row.party.name}
         </span>
       </TableCell>
       <TableCell>{date(row.date)}</TableCell>
       <TableCell>{row.dueOn ? date(row.dueOn) : "—"}</TableCell>
-      <TableCell>
-        {status ? <StatusChip className={status} label={statuses[status]} /> : "—"}
-      </TableCell>
+      {issued && (
+        <TableCell>
+          {state ? <StatusChip className={state.status} label={statuses[state.status]} /> : "—"}
+        </TableCell>
+      )}
       <TableCell align="right">
         <b className="truncate" title={amount}>{amount}</b>
       </TableCell>
+      {deletable && (
+        <TableCell className="row-actions">
+          {invoice && <DeleteInvoice invoice={invoice} active={active} />}
+        </TableCell>
+      )}
     </TableRow>
   );
 });
@@ -376,11 +395,13 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
   } = useOutletContext<Context>();
   const [params, update] = useSearchParams();
   const navigate = useAbsoluteNavigate();
+  const session = useWork();
   const write = role !== "reader";
   const direction = directionFor(page);
   const out = direction === "issued";
   const list = directions[direction].page;
   const term = params.get("q") ?? "";
+  const year = params.get("year") ?? "";
   const month = params.get("month") ?? "";
   const type = params.get("type");
   const kind = isAdvance(page) ? "advance" : isInvoiceKind(type) ? type : "";
@@ -396,11 +417,26 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
     table = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => documentRows(book), [book]);
   const attached = useMemo(() => new Set(files.map((f) => f.source)), [files]);
-  const states = useMemo(() => new Map(receivables.map((r) => [r.invoice.id, r.status])), [receivables]);
+  const states = useMemo(() => new Map(receivables.map(({ invoice, status }) => {
+    const progress = invoiceProgress(book.company, invoice);
+    const pendingPosting = progress.type === "accounting" && progress.posting.type === "pending";
+    return [invoice.id, { status, pendingPosting }] as const;
+  })), [book.company, receivables]);
+  const deletable = useMemo(() => {
+    if (!write || session.id || (kind && kind !== "invoice")) return;
+    const records = out ? book.invoices : book.purchases ?? [];
+    return new Map<string, Invoice | ReceivedInvoice>(records.map((record) => [record.id, record] as const));
+  }, [write, session.id, kind, out, book]);
   const directionRows = useMemo(
     () => rows.filter((row) => row.direction === direction && isInvoiceKind(row.kind)),
     [rows, direction],
   );
+  const years = useMemo(() => {
+    const values = new Set(directionRows.map((row) => row.date.slice(0, 4)));
+    if (year) values.add(year);
+    return [...values].sort().reverse();
+  }, [directionRows, year]);
+  const showYear = years.length > 1 || !!year;
   const set = (name: string, value: string, order?: "asc" | "desc") => {
     const next = new URLSearchParams(params);
     if (value) next.set(name, value);
@@ -419,11 +455,13 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
     const matches = directionRows.filter(
       (r) =>
         (!kind || r.kind === kind) &&
+        (!year || r.date.slice(0, 4) === year) &&
         (!month || r.date.slice(5, 7) === month) &&
-        (!status || states.get(r.id) === status) &&
+        (!status || states.get(r.id)?.status === status) &&
         (!q ||
           (account && r.bankAccount && bankAccountKey(r.bankAccount) === account) ||
-          [r.party.name, r.party.ico, r.party.dic, r.number, r.document, r.variableSymbol, r.bankAccount, r.description]
+          [r.party.name, r.party.ico, r.party.dic, r.number, r.document, r.variableSymbol, r.constantSymbol,
+            r.specificSymbol, r.bankAccount, r.description]
             .join(" ")
             .toLocaleLowerCase("cs")
             .includes(q)),
@@ -434,7 +472,7 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
         case "contact": return row.party.name;
         case "kind": return kinds[row.kind];
         case "status": {
-          const state = states.get(row.id);
+          const state = states.get(row.id)?.status;
           return state ? statuses[state] : "";
         }
         default: return row[sortKey] ?? "";
@@ -446,7 +484,7 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
         : collator.compare(value(a), value(b));
       return (ascending ? 1 : -1) * (byColumn || a.date.localeCompare(b.date) || collator.compare(a.number, b.number));
     });
-  }, [term, kind, month, status, directionRows, states, sortKey, ascending]);
+  }, [term, kind, year, month, status, directionRows, states, sortKey, ascending]);
   const activeIndex = id ? filtered.findIndex((r) => r.id === id) : -1;
   // Old links can still open a receipt or other record without including it in invoice counts.
   const active = filtered[activeIndex] ?? (id
@@ -457,7 +495,7 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
     ? Math.floor(activeIndex / rowsPerPage)
     : Math.min(requestedPage, Math.max(0, Math.ceil(filtered.length / rowsPerPage) - 1));
   const start = currentPage * rowsPerPage;
-  const emptyLabel = term.trim() || month || kind || status
+  const emptyLabel = term.trim() || year || month || kind || status
     ? "Žádná shoda"
     : out ? "Zatím nemáte žádné vydané faktury" : "Zatím nemáte žádné přijaté faktury";
   const changePage = (pageIndex: number) => set("page", pageIndex ? String(pageIndex + 1) : "");
@@ -499,7 +537,7 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
       <DocumentHeader root={root} list={list} />
       <Area>
         {active && current ? (
-          <Detail root={root} row={current} write={write} tab={tab} />
+          <Detail root={root} row={current} pendingPosting={!!states.get(active.id)?.pendingPosting} write={write} tab={tab} />
         ) : (
           active && <OtherDetail book={book} row={active} rows={rows} write={write} root={root} />
         )}
@@ -538,14 +576,20 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
                 </option>
               ))}
             </TextField>
+            {showYear && (
+              <TextField select label="Rok" slotProps={select} value={year} onChange={(e) => set("year", e.target.value)}>
+                <option value="">Všechny roky</option>
+                {years.map((value) => <option key={value} value={value}>{value}</option>)}
+              </TextField>
+            )}
             <TextField
               select
-              label="Období"
+              label={showYear ? "Měsíc" : "Období"}
               slotProps={select}
               value={month}
               onChange={(e) => set("month", e.target.value)}
             >
-              <option value="">Celý rok</option>
+              <option value="">{showYear ? "Všechny měsíce" : "Celý rok"}</option>
               {months.map((s, i) => (
                 <option key={s} value={String(i + 1).padStart(2, "0")}>
                   {s}
@@ -576,7 +620,8 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
             key={`${currentPage}/${rowsPerPage}`}
             label={out ? "Vydané faktury" : "Přijaté faktury"}
             columns={columns}
-            minWidth={out ? 980 : 1120}
+            actionWidth={deletable ? 56 : undefined}
+            minWidth={(out ? 980 : 994) + (deletable ? 56 : 0)}
             sort={{ key: sortKey, direction: ascending ? "asc" : "desc" }}
             onSort={({ key, direction }) => set("sort", key, direction)}
             empty={filtered.length ? undefined : emptyLabel}
@@ -587,8 +632,9 @@ export function Documents({ page, selected, tab, current, receivables }: Props) 
                 row={r}
                 href={href(r)}
                 active={r.id === id}
-                status={states.get(r.id)}
+                state={states.get(r.id)}
                 attached={attached.has(r.id)}
+                deletable={deletable}
               />
             ))}
           </RegisterTable>

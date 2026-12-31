@@ -3,7 +3,8 @@ import Close from "@mui/icons-material/Close";
 import type { Receivable } from "@open-accounting/ontology";
 import type { Session } from "@open-accounting/cloud";
 import type { Scope } from "./state.js";
-import { Link } from "react-router";
+import { Link, useOutletContext } from "react-router";
+import type { Context } from "./Workspace.js";
 import { documentPath, subjectRoot } from "./paths.js";
 import { Calculator, decimal, PaymentFields, value } from "./Forms.js";
 import { useDraft } from "./Draft.js";
@@ -43,13 +44,16 @@ export function Dialogs(props: Props) {
 }
 function PaymentDialog(props: Props & { current: Receivable }) {
   const { scope, current } = props;
+  const { workspace: { documents: { postingDefaults } } } = useOutletContext<Context>();
   const draft = useDraft(
     scope,
     (f) => ({
       type: "settle",
       data: {
         invoiceId: current.invoice.id,
+        postingDefaultsRevision: postingDefaults.revision,
         reference: value(f, "reference"),
+        bankAccountId: value(f, "bankAccountId") || undefined,
         amount: decimal(value(f, "amount")),
         creditedOn: value(f, "creditedOn"),
         statementOn: value(f, "statementOn") || undefined,
@@ -101,9 +105,7 @@ function ToolDialog({
                       onClick={dismiss}
                     >
                       {c.name}
-                      <span>
-                        {c.kind === "osvc" ? "OSVČ" : "Firma"} · {c.year}
-                      </span>
+                      <span>{c.kind === "osvc" ? "OSVČ" : "Firma"}</span>
                     </Button>
                   ))}
                   <Button data-action="company" component={Link} to="/subjects/new" onClick={dismiss}>

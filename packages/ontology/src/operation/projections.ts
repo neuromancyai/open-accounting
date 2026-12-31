@@ -1,7 +1,7 @@
 import { journal } from "./post.js";
 import type { Book } from "../entity/book.js";
 import { receivables } from "./book.js";
-import { invoiceTaxBreakdown } from "./invoiceTax.js";
+import { invoiceTaxBreakdown, invoiceTotal } from "./invoiceTax.js";
 import type { Invoice, ReceivedInvoice } from "../entity/invoice.js";
 import { day, requireFact } from "../diagnostics.js";
 import { profile } from "../parameters.js";
@@ -14,7 +14,7 @@ import { incomeBasis, periodAt } from "./subject.js";
 export function invoiceProgress(company: Book["company"], invoice: Invoice | ReceivedInvoice) {
   const regime = periodAt(company, invoice.accountingDate ?? invoice.suppliedOn).regime;
   if (regime !== "accounting") return { type: "evidence", regime } as const;
-  const entry = "entry" in invoice && invoice.entry.postedFrom === invoice.id ? invoice.entry : undefined;
+  const entry = "entry" in invoice && invoice.entry?.postedFrom === invoice.id ? invoice.entry : undefined;
   return {
     type: "accounting",
     posting: entry ? { type: "posted", id: entry.id } : { type: "pending" },
@@ -65,8 +65,8 @@ export const projectBook = {
         .filter((row) => row.entry.date <= through)
         .map((row) => row.entry),
       revenue: book.invoices
-        .filter((i) => i.entry.date <= through)
-        .map((i) => ({ invoiceId: i.id, date: i.entry.date, amount: i.tax.net })),
+        .map((i) => ({ invoiceId: i.id, date: i.accountingDate ?? i.suppliedOn, amount: i.tax.net }))
+        .filter((sale) => sale.date <= through),
       outputVat: invoices.flatMap((i) =>
         i.tax.rate === null ? [] : invoiceTaxBreakdown(i).map((part) => ({ invoiceId: i.id, ...part })),
       ),
@@ -74,7 +74,7 @@ export const projectBook = {
       claims,
       purchases: (book.purchases ?? [])
         .filter((p) => p.receivedOn <= through)
-        .map((p) => ({ purchaseId: p.id, amount: p.tax.gross })),
+        .map((p) => ({ purchaseId: p.id, amount: invoiceTotal(p) })),
     };
   },
 } as const;
